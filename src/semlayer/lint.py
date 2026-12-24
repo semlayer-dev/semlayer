@@ -33,6 +33,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
+from semlayer.errors import plain_sql_error
+
 _ADDITIVE = (exp.Sum, exp.Avg)
 _MEASURE_TYPES = {"monetary_value", "quantity", "rate", "percentage", "measure"}
 
@@ -585,7 +587,10 @@ def lint_sql(doc: dict, sql: str, dialect: str = "duckdb") -> dict:
         # dialect's quoting, and a model reaching for MySQL backticks gets a
         # bare "Expecting )" that says nothing about why. Name the real fault.
         hint = _quoting_hint(sql, layer, dialect)
-        f = Finding("parse_error", "error", f"SQL does not parse as {dialect}: {str(e)[:160]}",
+        # plain_sql_error, not str(e): sqlglot underlines the offending token
+        # with ANSI escapes, and this message is read by a model and a browser.
+        f = Finding("parse_error", "error",
+                    f"SQL does not parse as {dialect}: {plain_sql_error(e, 160)}",
                     fix=hint)
         return {"ok": False, "findings": [asdict(f)], "errors": 1, "warnings": 0}
     linter = _Linter(layer)

@@ -92,7 +92,10 @@ def select_only(sql: str, dialect: str = "duckdb") -> str | None:
     try:
         statements = sqlglot.parse(sql, read=dialect)
     except sqlglot.errors.ParseError as e:
-        return f"this does not parse as {dialect} SQL: {str(e)[:200]}"
+        # plain_sql_error, not str(e): sqlglot underlines the offending token
+        # with ANSI escapes, and this string goes to a model and to a browser.
+        from semlayer.errors import plain_sql_error
+        return f"this does not parse as {dialect} SQL: {plain_sql_error(e, 200)}"
     real = [st for st in statements if st is not None]
     if not real:
         return "there is no SQL here to run"
