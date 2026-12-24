@@ -16,6 +16,8 @@ are deterministic, explainable, and cheap (no LLM):
                               that its scope covers (all / amount aggregations)
   fanout_aggregate            SUM/AVG over a parent table's column in a block
                               that also joins a many-rows child of that parent
+  non_additive_aggregate      SUM over a rate per unit (a price, a percentage),
+                              which the layer's `allowed` does not permit
   scd2_without_validity       an SCD2 table is used without its validity window
                               or current-row flag
 
@@ -246,6 +248,7 @@ class _Linter:
         self._columns(scope, phys)
         self._required_filters(scope, phys)
         self._fanout(scope, phys)
+        self._non_additive(scope, phys)
         self._scd2(scope, phys)
 
     def _tables(self, scope: Scope, phys: dict[str, str]) -> None:
@@ -441,6 +444,56 @@ class _Linter:
                         fix=f"aggregate {child} in a subquery first, or restrict {parent} with "
                             f"EXISTS/IN (SELECT ... FROM {child}) instead of joining it"), col)
 
+    def _non_additive(self, scope: Scope, phys: dict[str, str]) -> None:
+        """SUM over a rate per unit: a number with no meaning, not an error.
+
+        The layer already records that a price is not summable -- `allowed`
+        omits sum. Recording it and never saying it is the failure this
+        codebase keeps making: a fact that reaches no surface a model reads
+        from is a fact nobody acts on. So the linter refuses the query and
+        names the arithmetic that WOULD be right.
+        """
+        tables = set(phys.values())
+        for a in _block_aggregates(scope):
+            if not isinstance(a, exp.Sum):
+                continue
+            for col in a.find_all(exp.Column):
+                table = phys.get(col.table.lower()) if col.table else next(
+                    (t for t in tables if col.name.lower() in self.L.columns.get(t, {})), None)
+                if not table:
+                    continue
+                c = self.L.columns.get(table, {}).get(col.name.lower())
+                if not c:
+                    continue
+                allowed = (c.get("aggregations") or {}).get("allowed")
+                if not allowed or "sum" in allowed:
+                    continue
+                # A rate times a count IS an amount: `qty * unit_price` inside
+                # the SUM is correct arithmetic and must not be refused. Only a
+                # bare column under SUM is wrong.
+                if not isinstance(a.this, exp.Column):
+                    continue
+                qty = _quantity_column(self.L.columns.get(table, {}))
+                amount = next((o["name"] for o in self.L.columns.get(table, {}).values()
+                               if o.get("semantic_type") == "monetary_value"
+                               and "sum" in ((o.get("aggregations") or {}).get("allowed") or [])),
+                              None)
+                if amount and qty:
+                    fix = (f"a price per unit does not add up. For a weighted average write "
+                           f"SUM({table}.{amount}) / SUM({table}.{qty}); for an unweighted one, "
+                           f"AVG({col.name}). To total the money, SUM({table}.{amount})")
+                elif qty:
+                    fix = (f"a price per unit does not add up. Multiply before aggregating -- "
+                           f"SUM({col.name} * {table}.{qty}) -- or use AVG({col.name})")
+                else:
+                    fix = (f"a price per unit does not add up. Use AVG({col.name}), "
+                           f"MIN or MAX, or multiply it by a count before summing")
+                self._add(Finding(
+                    "non_additive_aggregate", "error",
+                    f"SUM({table}.{col.name}) adds up a rate per unit: the layer allows "
+                    f"{', '.join(allowed)} on it, not sum",
+                    table, col.name, fix=fix), col)
+
     def _scd2(self, scope: Scope, phys: dict[str, str]) -> None:
         for alias, table in phys.items():
             t = self.L.tables.get(table)
@@ -517,6 +570,26 @@ def to_file_positions(result: dict, line_offset: int, char_offset: int) -> dict:
 # and `"my col"` is a string literal, so advice written for the other three
 # is not merely unhelpful there, it is wrong in both directions.
 _QUOTES = {"duckdb": '"', "postgres": '"', "snowflake": '"', "bigquery": "`"}
+
+
+# An ordinal is not a count. `line_no` profiles as a quantity and is the first
+# such column on a line-items table, so the naive pick produced the hint
+# "SUM(line_amount) / SUM(line_no)" -- arithmetic that is wrong in a sentence
+# telling someone else their arithmetic is wrong.
+_ORDINAL_TAILS = ("_no", "_num", "_number", "_seq", "_sequence", "_idx", "_index",
+                  "_rank", "_position", "_line", "_id")
+
+
+def _quantity_column(cols: dict[str, dict]) -> str | None:
+    """The column that counts units, for a weighted-average hint."""
+    named = next((o["name"] for o in cols.values()
+                  if o["name"].lower() in ("qty", "quantity", "units", "unit_count",
+                                           "item_count", "num_units")), None)
+    if named:
+        return named
+    return next((o["name"] for o in cols.values()
+                 if o.get("semantic_type") == "quantity"
+                 and not o["name"].lower().endswith(_ORDINAL_TAILS)), None)
 
 
 def _quoting_hint(sql: str, layer: _Layer, dialect: str) -> str | None:

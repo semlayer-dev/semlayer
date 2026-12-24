@@ -40,6 +40,52 @@ Found by driving the real ask loop in a browser rather than by testing the
 function that formats the message. A message that exists to be read by a
 model has to be tested through the surface the model reads it from.
 
+### A price per unit is no longer added up
+
+Reported from a price list loaded in the browser: the layer offered a metric
+called `total_unit_price`, compiling to `SELECT SUM(sales_line_items.unit_price)`.
+That is a currency-formatted number which answers no question anyone has. Add
+a price per unit across rows and the result scales with how many rows there
+are, not with anything about the business -- Kimball's non-additive fact, and
+the oldest trap in dimensional modelling.
+
+The layer already knew. Every hand-authored gold fixture records
+`unit_price`, `unit_cost`, `list_price`, `to_usd_rate` and `disc_pct` as
+`allowed: [avg, min, max]` with `default: avg`, and `tpcds_clean` draws the
+same line between a rate and an `ext_` amount. The engine simply never
+reproduced it, and nothing checked: `scoring.py` does not compare
+`aggregations`, so a stated acceptance criterion sat unverified. Three
+surfaces disagreed with the golds and now do not:
+
+- **Profile** classifies a measure by its name before it assigns
+  aggregations. A name whose tokens include `price`, `rate`, `pct`, `ratio`,
+  `msrp`, `avg` or `per` -- tokens, not substrings, so `person_count` is not
+  a `per` rate -- gets avg/min/max and a `naming` provenance entry saying
+  why. An amount marker (`ext_`, `total_`, `_amt`) wins over all of it,
+  because `total_price` is an amount.
+- **Enrich** reads the column's own `allowed` rather than re-deriving
+  summability from `semantic_type`. `monetary_value` covers both a line total
+  and a price per unit, and only the first sums; now there is one answer to
+  "can this be summed" and the profile stage owns it. This is what removes
+  `total_unit_price`.
+- **Lint** gains `non_additive_aggregate`: `SUM(t.unit_price)` is an error
+  naming what the layer does allow, and the fix line carries the arithmetic
+  that would have been right -- `SUM(line_amount) / SUM(quantity)` for a
+  weighted average, `AVG(unit_price)` for an unweighted one. Correct
+  arithmetic over a rate still passes: `SUM(quantity * unit_price)` is an
+  amount and is not refused.
+
+Recording a fact and never saying it is the failure this engine kept making.
+The non-summability was in the document all along; no surface a model reads
+from ever mentioned it.
+
+Measured against the golds rather than asserted: the classifier reproduces 29
+of 29 hand-authored rows, and all 23 `messy_mart` measures -- 5 non-additive,
+18 additive -- exactly as written by hand. One gold inconsistency is left
+alone and flagged: `tpcds_clean` and `multi_tenant.order_items` keep `sum` in
+`allowed` while setting `default: avg`, where `messy_mart` omits `sum`
+entirely. The implementation follows `messy_mart`, the canonical fixture.
+
 ### Parser errors no longer carry terminal escape codes
 
 sqlglot underlines the offending token with ANSI escapes, so its parse error

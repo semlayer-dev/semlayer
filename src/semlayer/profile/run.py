@@ -476,6 +476,52 @@ def _apply_verdict(c: dict, v: dict) -> None:
     _apply_core(c, v)
 
 
+# --------------------------------------------------------------- additivity
+#
+# A measure is EXTENSIVE -- an amount, which sums across any dimension -- or
+# INTENSIVE: a rate per unit, which sums across nothing. Kimball calls the
+# second non-additive. `sum(unit_price)` returns a per-unit rate added up over
+# however many rows happened to be in scope: it has the shape of a number and
+# answers no question anyone asked, which is worse than an error because it
+# formats as currency and looks right.
+#
+# THE RULE IS FITTED TO THE HAND-AUTHORED GOLDS, not invented. messy_mart marks
+# unit_price, unit_cost, list_price, to_usd_rate and disc_pct avg-only, and
+# tpcds_clean draws the sharp line: `cs_list_price` is avg while
+# `cs_ext_list_price` is sum, because TPC-DS's `ext_` prefix means price times
+# quantity. So an AMOUNT MARKER WINS over a rate token -- that single ordering
+# is what makes ext_list_price additive and list_price not, and it is also why
+# `wholesale_cost` stays additive while `unit_cost` does not: bare "cost" is
+# not a rate token, only the unit pair is.
+_AMOUNT_MARKERS = ("ext_", "extended", "total_", "tot_", "_amt", "_amount", "_total")
+_RATE_TOKENS = frozenset({"price", "rate", "pct", "percent", "percentage", "ratio",
+                          "msrp", "avg", "average", "mean", "median", "per"})
+# Gold's shape for a rate: no sum, and avg as the default. `count` is left off
+# to match the hand-authored golds exactly rather than by preference.
+NON_ADDITIVE_AGGS = {"allowed": ["avg", "min", "max"], "default": "avg"}
+ADDITIVE_AGGS = {"allowed": ["sum", "avg", "min", "max", "count"], "default": "sum"}
+
+
+def non_additive(name: str) -> bool:
+    """True when summing this column would be meaningless, by its name alone.
+
+    Tokens, not substrings: `person_count` must not read as a `per` rate, and
+    `_pct_` buried mid-name (`category_pct_of_month_volume`) must still count.
+    """
+    n = str(name).strip().lower()
+    if any(m in n for m in _AMOUNT_MARKERS):
+        return False
+    parts = [x for x in n.split("_") if x]
+    if {"unit", "cost"} <= set(parts):      # unit_cost, prod_unit_cost
+        return True
+    return any(x in _RATE_TOKENS for x in parts)
+
+
+def aggregations_for(name: str) -> dict:
+    """The aggregations block for a measure column."""
+    return dict(NON_ADDITIVE_AGGS if non_additive(name) else ADDITIVE_AGGS)
+
+
 def _apply_core(c: dict, v: dict) -> None:
     c["semantic_type"] = v["semantic_type"]
     c["entity_role"] = v["entity_role"]
@@ -484,7 +530,11 @@ def _apply_core(c: dict, v: dict) -> None:
     if v["semantic_type"].startswith("pii_"):
         c["pii"] = True
     if v["entity_role"] == "measure" and "aggregations" not in c:
-        c["aggregations"] = {"allowed": ["sum", "avg", "min", "max", "count"], "default": "sum"}
+        c["aggregations"] = aggregations_for(c["name"])
+        if non_additive(c["name"]):
+            c["provenance"].append({"signal": "naming", "detail": (
+                f"{c['name']} reads as a rate per unit, not an amount, so it is not summable; "
+                "avg/min/max only")})
     if v.get("enum_decodes"):
         c["enum_values"] = [
             {"value": k, "meaning": m, "decode_source": "llm_guess"}
@@ -699,10 +749,11 @@ def _table_doc(ts: TableStats, no_sample_values: bool, tier=None) -> dict:
         if typ.semantic_type.startswith("pii_"):
             col["pii"] = True
         if typ.entity_role == "measure":
-            col["aggregations"] = {
-                "allowed": ["sum", "avg", "min", "max", "count"],
-                "default": "sum",
-            }
+            col["aggregations"] = aggregations_for(name)
+            if non_additive(name):
+                col["provenance"].append({"signal": "naming", "detail": (
+                    f"{name} reads as a rate per unit, not an amount, so it is not summable; "
+                    "avg/min/max only")})
         if typ.entity_role == "primary_key":
             pk_candidates.append((name, typ.confidence))
         cols.append(col)
