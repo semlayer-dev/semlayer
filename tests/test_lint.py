@@ -211,6 +211,32 @@ def test_bigquery_backticks_are_not_called_a_mysql_mistake():
     assert "double quotes" in r["findings"][0]["fix"]
 
 
+def test_run_carries_the_quoting_hint_on_a_parse_refusal():
+    """The hint must reach `agent_query.run`, not only `check_sql`.
+
+    `run` refuses unparseable SQL in `select_only`, which executes BEFORE the
+    linter, so a hint attached only to `parse_error` never reached an agent's
+    repair round -- the exact failure a real user reported, whose error text
+    ("this does not parse as duckdb SQL") is select_only's wording and not
+    lint_sql's. Caught by browser/test/slice6.mjs driving the real ask loop;
+    lint_sql's own tests could not see it, because lint_sql is not on it.
+    """
+    from semlayer.agent_query import select_only
+    from semlayer.lint import quoting_hint
+
+    sql = "SELECT DISTINCT Company FROM t WHERE Applied Status <> ''"
+    refused = select_only(sql)
+    assert refused is not None and "does not parse" in refused
+    assert "double quotes" not in refused          # the raw message says nothing
+    hint = quoting_hint(SPACED, sql)
+    assert hint and '"Applied Status"' in hint     # the hint does
+
+
+def test_quoting_hint_on_a_malformed_document_is_none_not_a_crash():
+    from semlayer.lint import quoting_hint
+    assert quoting_hint({}, "SELECT 1") is None
+
+
 def test_unqualified_unknown_column_lists_the_columns():
     """Without this a model spends a second draft discovering what IS there."""
     r = lint_sql(SPACED, "SELECT nope FROM t")

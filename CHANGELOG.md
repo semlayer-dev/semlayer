@@ -27,6 +27,19 @@ get no hint rather than a guess.
 This is deliberately not a prompt change: the error the model already
 receives is the cheaper place to say it, and no recorded prompt moved.
 
+### The hint reaches `run_sql`, not only `check_sql`
+
+`run_sql` refuses SQL it cannot parse in `select_only`, which runs *before*
+the linter. So the hint above reached `check_sql` and never reached an
+agent's repair round, which is the only loop that consumes refusals: the
+agent got the bare sqlglot message and spent its drafts rediscovering the
+quoting. A parse refusal now carries the hint too, and `lint.quoting_hint`
+is public for any other caller that holds a document rather than a layer.
+
+Found by driving the real ask loop in a browser rather than by testing the
+function that formats the message. A message that exists to be read by a
+model has to be tested through the surface the model reads it from.
+
 ## 0.7.0b8
 
 ### The Action is named `semlayer SQL check`, so it can be listed
