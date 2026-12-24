@@ -309,7 +309,7 @@ class _Linter:
         if table is None or table not in self.L.columns:
             return  # outer alias, or unknown table (reported by _tables)
         if name not in self.L.columns[table]:
-            cols = ", ".join(list(self.L.columns[table])[:12])
+            cols = ", ".join(c["name"] for c in list(self.L.columns[table].values())[:12])
             self._add(Finding("unknown_column", "error", f"{table}.{col.name} does not exist",
                               table, col.name, fix=f"columns of {table}: {cols}"), col)
 
@@ -328,9 +328,17 @@ class _Linter:
                 outer[0], col.name,
                 fix=f"qualify the column or join {outer[0]} inside the subquery"), col)
         else:
+            # Name the columns, as the qualified branch above does. Without this
+            # a model's first wrong guess came back as a bare "x is not a column
+            # of t" and it had to spend another draft discovering what IS there.
+            one = sorted(here)[0] if len(here) == 1 else None
             self._add(Finding("unknown_column", "error",
                               f"{col.name} is not a column of {', '.join(sorted(here))}",
-                              None, col.name), col)
+                              None, col.name,
+                              fix=(f"columns of {one}: " + ", ".join(
+                                   c["name"] for c in
+                                   list(self.L.columns[one].values())[:12])
+                                   if one else None)), col)
 
     def _required_filters(self, scope: Scope, phys: dict[str, str]) -> None:
         preds = [_bare(p, self.L.dialect) for p in _conjuncts(scope)]
@@ -502,6 +510,44 @@ def to_file_positions(result: dict, line_offset: int, char_offset: int) -> dict:
     return result
 
 
+# How each dialect quotes an identifier. BigQuery is the odd one and the
+# reason this is a table rather than a constant: there a backtick is CORRECT
+# and `"my col"` is a string literal, so advice written for the other three
+# is not merely unhelpful there, it is wrong in both directions.
+_QUOTES = {"duckdb": '"', "postgres": '"', "snowflake": '"', "bigquery": "`"}
+
+
+def _quoting_hint(sql: str, layer: _Layer, dialect: str) -> str | None:
+    """Why this SQL did not parse, when the cause is an unquotable identifier.
+
+    A column called `Applied Status` or `Req / Job ID` -- ordinary in a
+    spreadsheet export -- cannot be written bare, and a model that writes it
+    bare gets `Unexpected token` pointing at the second word, which says
+    nothing about the real fault. A model reaching for the wrong dialect's
+    quote character gets `Expecting )`. Both are the same mistake and both
+    are one sentence to fix.
+    """
+    q = _QUOTES.get(dialect)
+    if q is None:
+        return None
+    named = "double quotes" if q == '"' else "backticks"
+    if q != "`" and "`" in sql:
+        return (f"backticks quote identifiers in MySQL and BigQuery, not in "
+                f'{dialect}, which uses double quotes: write "my column" '
+                f"rather than `my column`")
+    low = sql.lower()
+    needs = sorted({c["name"] for cols in layer.columns.values() for c in cols.values()
+                    if not (c["name"].isascii() and c["name"].isidentifier())})
+    bare = [c for c in needs
+            if c.lower() in low and f"{q}{c.lower()}{q}" not in low]
+    if bare:
+        shown = ", ".join(f"{q}{c}{q}" for c in bare[:4])
+        return (f"{dialect} cannot read an identifier with a space or punctuation "
+                f"unless it is in {named}. Write {shown} that way, "
+                f"everywhere it appears, including in GROUP BY and ORDER BY")
+    return None
+
+
 def lint_sql(doc: dict, sql: str, dialect: str = "duckdb") -> dict:
     """Lint one SQL statement against the semantic layer.
 
@@ -518,7 +564,12 @@ def lint_sql(doc: dict, sql: str, dialect: str = "duckdb") -> dict:
     try:
         tree = sqlglot.parse_one(sql, read=dialect)
     except sqlglot.errors.ParseError as e:
-        f = Finding("parse_error", "error", f"SQL does not parse as {dialect}: {str(e)[:160]}")
+        # A column whose name has a space is unwritable unless you know the
+        # dialect's quoting, and a model reaching for MySQL backticks gets a
+        # bare "Expecting )" that says nothing about why. Name the real fault.
+        hint = _quoting_hint(sql, layer, dialect)
+        f = Finding("parse_error", "error", f"SQL does not parse as {dialect}: {str(e)[:160]}",
+                    fix=hint)
         return {"ok": False, "findings": [asdict(f)], "errors": 1, "warnings": 0}
     linter = _Linter(layer)
     try:

@@ -177,6 +177,47 @@ def test_unknown_table(doc):
     assert _rules(r) == {"unknown_table"}
 
 
+# A spreadsheet export names columns "Applied Status" and "Req / Job ID".
+# Written bare they do not parse, and the raw sqlglot message points at the
+# second word, so the hint carries the whole fix.
+SPACED = {"semantic_layer": {"tables": [
+    {"name": "t", "columns": [{"name": "Applied Status"}, {"name": "Company"}]}]}}
+
+
+@pytest.mark.parametrize("dialect,quote", [
+    ("duckdb", '"'), ("postgres", '"'), ("snowflake", '"'), ("bigquery", "`")])
+def test_parse_error_names_the_dialects_own_quote_character(dialect, quote):
+    """BigQuery quotes with a backtick; the other three with a double quote.
+
+    Telling a BigQuery user to write "my column" is wrong twice over -- there
+    a backtick is correct and a double-quoted name is a string literal -- so
+    a single hard-coded quote character would send the model round the loop
+    this hint exists to end.
+    """
+    r = lint_sql(SPACED, "SELECT Company FROM t WHERE Applied Status IS NOT NULL",
+                 dialect=dialect)
+    assert not r["ok"] and _rules(r) == {"parse_error"}
+    fix = r["findings"][0]["fix"]
+    assert f"{quote}Applied Status{quote}" in fix
+    assert ("backticks" if quote == "`" else "double quotes") in fix
+
+
+def test_bigquery_backticks_are_not_called_a_mysql_mistake():
+    """The same SQL is correct in BigQuery, so it must lint clean there."""
+    sql = "SELECT `Applied Status` FROM t"
+    assert lint_sql(SPACED, sql, dialect="bigquery")["ok"]
+    r = lint_sql(SPACED, sql, dialect="duckdb")
+    assert not r["ok"]
+    assert "double quotes" in r["findings"][0]["fix"]
+
+
+def test_unqualified_unknown_column_lists_the_columns():
+    """Without this a model spends a second draft discovering what IS there."""
+    r = lint_sql(SPACED, "SELECT nope FROM t")
+    assert _rules(r) == {"unknown_column"}
+    assert "Applied Status" in r["findings"][0]["fix"]
+
+
 # ------------------------------------------------------------ surfaces
 
 def test_render_findings_carries_fix_hints(doc):
