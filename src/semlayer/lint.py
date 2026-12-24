@@ -548,6 +548,23 @@ def _quoting_hint(sql: str, layer: _Layer, dialect: str) -> str | None:
     return None
 
 
+def quoting_hint(doc: dict, sql: str, dialect: str = "duckdb") -> str | None:
+    """`_quoting_hint` for a caller holding a document rather than a `_Layer`.
+
+    `agent_query.run` refuses SQL that will not parse in `select_only`, which
+    runs BEFORE the linter -- so the hint attached to `parse_error` never
+    reached the one loop that actually consumes refusals, and an agent kept
+    getting the bare sqlglot message. Found by browser/test/slice6.mjs, which
+    drives that loop; the CPython test of `lint_sql` could not see it, because
+    `lint_sql` is not on that path.
+    """
+    try:
+        layer = _Layer(doc, dialect)
+    except (KeyError, TypeError, AttributeError):
+        return None   # a malformed document is the caller's problem, not a hint
+    return _quoting_hint(sql, layer, dialect)
+
+
 def lint_sql(doc: dict, sql: str, dialect: str = "duckdb") -> dict:
     """Lint one SQL statement against the semantic layer.
 

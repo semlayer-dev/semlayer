@@ -353,11 +353,16 @@ def run(doc: dict, source, sql: str, *, dialect: str = "duckdb",
     The row cap is separate and stays: that is about what fits in a model's
     context, not about the warehouse.
     """
-    from semlayer.lint import lint_sql, render_findings, without_positions
+    from semlayer.lint import lint_sql, quoting_hint, render_findings, without_positions
 
     refused = select_only(sql, dialect)
     if refused is not None:
-        return {"ran": False, "refused": refused, "sql": sql,
+        # A parse failure is refused HERE, before the linter runs, so the
+        # quoting hint on `parse_error` never reached this path -- the one an
+        # agent's repair round actually reads. Carry it on the refusal itself.
+        hint = quoting_hint(doc, sql, dialect) if "does not parse" in refused else None
+        return {"ran": False, "refused": refused + (f". {hint}" if hint else ""),
+                "sql": sql,
                 "next": ("Tell the user what you tried to run and why it was "
                          "refused. run_sql reads; it never writes.")}
 
