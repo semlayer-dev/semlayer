@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### A refused query says what the model needs to fix it
+
+Two lint findings were telling an agent that its SQL was wrong without
+telling it enough to write the next draft, so a draft was spent
+rediscovering what the linter already knew.
+
+- An unqualified unknown column reported `x is not a column of t` with no
+  fix, while the qualified form three lines away listed the columns. It
+  lists them too, when exactly one table is in scope.
+- A column whose name holds a space or punctuation -- `Applied Status`,
+  `Req / Job ID`, ordinary in a spreadsheet export -- cannot be written
+  bare. A model that writes it bare gets `Unexpected token` pointing at the
+  second word, and one that reaches for the wrong quote character gets
+  `Expecting )`. Neither message names the real fault. A `parse_error` now
+  carries one sentence naming the columns to quote and the quote character
+  **this dialect** uses: double quotes for DuckDB, Postgres and Snowflake,
+  backticks for BigQuery, where a double-quoted name is a string literal
+  rather than an identifier.
+
+Both hints print the column's real spelling. Dialects outside those four
+get no hint rather than a guess.
+
+This is deliberately not a prompt change: the error the model already
+receives is the cheaper place to say it, and no recorded prompt moved.
+
 ## 0.7.0b8
 
 ### The Action is named `semlayer SQL check`, so it can be listed
