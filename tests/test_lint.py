@@ -232,6 +232,45 @@ def test_run_carries_the_quoting_hint_on_a_parse_refusal():
     assert hint and '"Applied Status"' in hint     # the hint does
 
 
+def test_no_terminal_escapes_reach_a_model_or_a_browser():
+    """sqlglot underlines the bad token with ANSI escapes; they must not ship.
+
+    `ParseError` text carries \x1b[4m ... \x1b[0m around one word. That is a
+    terminal's idea of emphasis. The same string is handed to a model over MCP
+    and rendered in a browser tab, where it reads as "Applied [4mStatus[0m" --
+    the reader is shown corruption at the moment they are told what is wrong.
+    Truncation could also cut mid-sequence and leave a dangling escape.
+    """
+    import re
+
+    from semlayer.agent_query import select_only
+
+    esc = re.compile(r"\x1b\[")
+    sqls = ["SELECT Company FROM t WHERE Applied Status <> ''",
+            "SELECT count(*) FROM t WHERE `Applied Status` IS NOT NULL"]
+    for sql in sqls:
+        refused = select_only(sql)
+        assert refused is not None
+        assert not esc.search(refused), f"escape reached select_only: {refused!r}"
+        finding = lint_sql(SPACED, sql)["findings"][0]
+        assert not esc.search(finding["message"]), f"escape reached lint: {finding!r}"
+        # and the message is still useful once the escapes are gone
+        assert "Unexpected token" in refused or "Expecting" in refused
+
+
+def test_plain_sql_error_truncates_after_stripping_not_before():
+    """The limit must count characters a reader sees, not escape bytes."""
+    from semlayer.errors import plain_sql_error
+
+    class Fake(Exception):
+        pass
+
+    e = Fake("\x1b[4m" + "x" * 50 + "\x1b[0m")
+    out = plain_sql_error(e, 20)
+    assert out == "x" * 20              # 20 real characters, not 20 bytes of escape
+    assert "\x1b" not in out
+
+
 def test_quoting_hint_on_a_malformed_document_is_none_not_a_crash():
     from semlayer.lint import quoting_hint
     assert quoting_hint({}, "SELECT 1") is None

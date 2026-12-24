@@ -40,6 +40,23 @@ Found by driving the real ask loop in a browser rather than by testing the
 function that formats the message. A message that exists to be read by a
 model has to be tested through the surface the model reads it from.
 
+### Parser errors no longer carry terminal escape codes
+
+sqlglot underlines the offending token with ANSI escapes, so its parse error
+text held `\x1b[4m` ... `\x1b[0m` around one word. That is a terminal's idea
+of emphasis, and the same string is handed to a model over MCP and rendered
+in a browser, where it reads as `Applied [4mStatus[0m` -- corruption shown at
+the exact moment the reader is being told what is wrong. Both message sites
+are affected: the `run_sql` refusal and the `parse_error` finding.
+
+`errors.plain_sql_error` strips them, and strips before truncating: the old
+order could cut mid-sequence and leave a dangling escape, and the character
+limit now counts characters a reader sees.
+
+Found by an audit of every refusal path in `agent_query.run`, prompted by
+the bug above -- each path exercised and read as an agent receives it,
+rather than reviewed for intent.
+
 ## 0.7.0b8
 
 ### The Action is named `semlayer SQL check`, so it can be listed
