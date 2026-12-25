@@ -35,7 +35,7 @@ def _col(name, sql_type="INTEGER", **extra):
 
 
 FINANCE = {"semantic_layer": {
-    "spec_version": "0.6.0", "name": "finance", "warehouse": "snowflake:ANALYTICS",
+    "spec_version": "0.7.0", "name": "finance", "warehouse": "snowflake:ANALYTICS",
     "tables": [
         {"name": "fct_gl", "source": "finance.fct_gl", "primary_key": ["gl_line_id"],
          "columns": [_col("gl_line_id", entity_role="primary_key"),
@@ -53,7 +53,7 @@ FINANCE = {"semantic_layer": {
 }}
 
 SALES = {"semantic_layer": {
-    "spec_version": "0.6.0", "name": "sales", "warehouse": "snowflake:ANALYTICS",
+    "spec_version": "0.7.0", "name": "sales", "warehouse": "snowflake:ANALYTICS",
     "tables": [
         {"name": "fct_orders", "source": "sales.fct_orders", "primary_key": ["order_id"],
          "columns": [_col("order_id", entity_role="primary_key"),
@@ -73,7 +73,7 @@ SALES = {"semantic_layer": {
 }}
 
 PLATFORM = {"semantic_layer": {
-    "spec_version": "0.6.0", "name": "platform", "warehouse": "snowflake:ANALYTICS",
+    "spec_version": "0.7.0", "name": "platform", "warehouse": "snowflake:ANALYTICS",
     "tables": [
         {"name": "dim_cost_center", "source": "platform.dim_cost_center",
          "primary_key": ["cost_center_id"],
@@ -94,7 +94,7 @@ PLATFORM = {"semantic_layer": {
 }}
 
 ACME = {"semantic_layer": {
-    "spec_version": "0.6.0", "name": "acme",
+    "spec_version": "0.7.0", "name": "acme",
     "members": [{"name": "finance", "path": "finance.yaml"},
                 {"name": "sales", "path": "sales.yaml"},
                 {"name": "platform", "path": "platform.yaml"}],
@@ -237,15 +237,15 @@ def test_a_hub_cannot_yet_be_a_member_and_names_carry_no_slash(tmp_path):
     """Two doors held open for hubs of hubs: a hub member is refused, not silently
     empty, and `/` never appears in a document name."""
     from semlayer.setdoc import resolve
-    leaf = {"semantic_layer": {"spec_version": "0.6.0", "name": "finance", "tables": []}}
-    inner = {"semantic_layer": {"spec_version": "0.6.0", "name": "emea",
+    leaf = {"semantic_layer": {"spec_version": "0.7.0", "name": "finance", "tables": []}}
+    inner = {"semantic_layer": {"spec_version": "0.7.0", "name": "emea",
                                 "members": [{"name": "finance", "path": "finance.yaml"}]}}
-    top = {"semantic_layer": {"spec_version": "0.6.0", "name": "acme",
+    top = {"semantic_layer": {"spec_version": "0.7.0", "name": "acme",
                               "members": [{"name": "emea", "path": "emea.yaml"}]}}
     rs = resolve(top, {"emea": inner})
     assert any("cannot yet be a member" in p for p in rs.problems)
-    slashed = {"semantic_layer": {"spec_version": "0.6.0", "name": "emea/finance", "tables": []}}
-    top2 = {"semantic_layer": {"spec_version": "0.6.0", "name": "acme",
+    slashed = {"semantic_layer": {"spec_version": "0.7.0", "name": "emea/finance", "tables": []}}
+    top2 = {"semantic_layer": {"spec_version": "0.7.0", "name": "acme",
                                "members": [{"name": "emea/finance", "path": "x.yaml"}]}}
     rs = resolve(top2, {"emea/finance": slashed})
     assert any("must not contain '/'" in p for p in rs.problems)

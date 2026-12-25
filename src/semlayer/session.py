@@ -1823,7 +1823,7 @@ class Session:
 
     def review_answer(self, key: str, verdict: str, decided_by: str,
                       by: str | None = None, exclude: list[str] | None = None,
-                      note: str | None = None) -> dict:
+                      note: str | None = None, say: str | None = None) -> dict:
         """Record a verdict, and write it where the next session will find it.
 
         In effect immediately, which is the whole point: the document in
@@ -1843,8 +1843,9 @@ class Session:
         if decided_by == "person":
             name = self.who_decides(by)
         out = agent_review.answer(self.doc, key, verdict, decided_by,
-                                  by=name, exclude=exclude, note=note)
-        if (out.get("recorded") or out.get("note_recorded")) and self.layer_path:
+                                  by=name, exclude=exclude, note=note, say=say)
+        kept = out.get("recorded") or out.get("note_recorded") or out.get("said_on")
+        if kept and self.layer_path:
             try:
                 save_document(self.layer_path, self.doc)
                 out["written_to"] = str(self.layer_path)

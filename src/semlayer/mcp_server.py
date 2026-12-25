@@ -129,8 +129,26 @@ def _skipped_or_unknown(sl: dict, name: str) -> dict:
     return {"error": f"unknown table '{name}'"}
 
 
+def _knowledge_detail(knowledge: dict) -> dict:
+    """The non-empty parts of a table's knowledge block, as `table_detail` keys.
+
+    An unverified query looks exactly like a verified one apart from a flag,
+    and an agent copying SQL reads the SQL. So the payload says in words that
+    those entries are advisory (SPEC.md §2.9), and only when there is one.
+    """
+    out: dict = {}
+    # required_filters is a contract: consumers MUST apply or caveat them
+    for key in ("required_filters", "usage_notes", "access_filters", "common_queries"):
+        if knowledge.get(key):
+            out[key] = knowledge[key]
+    if any(not q.get("verified") for q in out.get("common_queries", [])):
+        out["common_queries_note"] = ("verified: false entries are advisory context "
+                                      "outside the metric-safety contract")
+    return out
+
+
 def get_table(doc: dict, name: str) -> dict:
-    """Full detail for one table: columns, keys, relationships, required filters."""
+    """Full detail for one table: columns, keys, relationships, and its knowledge block."""
     sl = doc["semantic_layer"]
     t = next((x for x in sl["tables"] if x["name"] == name), None)
     if t is None:
@@ -147,12 +165,7 @@ def get_table(doc: dict, name: str) -> dict:
                            "confidence", "lifecycle") if k in c}
         for c in t["columns"]
     ]
-    rf = t.get("knowledge", {}).get("required_filters", [])
-    if rf:
-        out["required_filters"] = rf  # contract: consumers MUST apply/caveat
-    notes = t.get("knowledge", {}).get("usage_notes", [])
-    if notes:
-        out["usage_notes"] = notes
+    out.update(_knowledge_detail(t.get("knowledge") or {}))
     rels = [r for r in sl.get("relationships", [])
             if r["from"]["table"] == name or r["to"]["table"] == name]
     if rels:
@@ -859,7 +872,7 @@ def _register_review_tools(srv, session: Session) -> None:
             "`review_questions` returned it."))],
         verdict: Annotated[str, Field(description=(
             "`accept`, `reject`, or `set:<value>`. `review_question` gives "
-            "the shape `set` takes."))],
+            "the shape `set` takes. Empty, with `say`, decides nothing."))],
         decided_by: Annotated[str, Field(description=(
             "`agent` if the decision is yours, `person` if the user made "
             "it. Never guess."))],
@@ -872,6 +885,10 @@ def _register_review_tools(srv, session: Session) -> None:
         note: Annotated[str, Field(description=(
             "Your reasoning, kept on the question whether or not the "
             "verdict was recorded."))] = "",
+        say: Annotated[str, Field(description=(
+            "What the user knows about these tables, in their words. It is "
+            "written to every table the question covers and read with them "
+            "from then on."))] = "",
     ) -> str:
         """Record a verdict. Takes effect immediately, and says who decided.
 
@@ -892,6 +909,11 @@ def _register_review_tools(srv, session: Session) -> None:
         exclude: comma-separated object locations the verdict should skip.
         note: your reasoning, kept on the question whether or not the verdict
         was recorded. This is how you PROPOSE one you may not decide.
+        say: a sentence about the tables themselves that later answers
+        should see ("this is the Salesforce mirror, ask Dana"). It is stored
+        as written on every table the question covers, listed in `said_on`.
+        It changes no claim, and with `verdict` empty the question stays
+        open.
 
         If the layer is a set (a hub with members) this is refused and tells
         the user which terminal command records it, so do not promise them it
@@ -902,7 +924,7 @@ def _register_review_tools(srv, session: Session) -> None:
             return json.dumps(session.status(), default=str)
         return json.dumps(session.review_answer(
             key, verdict, decided_by, by=by or None, exclude=skip or None,
-            note=note or None), default=str)
+            note=note or None, say=say.strip() or None), default=str)
 
     @srv.tool(annotations=_hints(read_only=True))
     def review_decisions() -> str:

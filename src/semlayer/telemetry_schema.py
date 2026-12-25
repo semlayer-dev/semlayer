@@ -32,7 +32,7 @@ _COLUMN_BUCKETS = [(10000, "10000_plus"), (2001, "2001_10000"), (501, "501_2000"
 _SCHEMA_BUCKETS = [(6, "6_plus"), (2, "2_5"), (1, "1")]
 
 EVENTS = {"cli", "infer", "probe", "drift", "validate", "export", "mcp",
-          "init", "review", "lint", "telemetry"}
+          "init", "review", "lint", "telemetry", "annotate"}
 CONNECTORS = {"snowflake", "bigquery", "postgres", "duckdb", "none"}
 OUTCOMES = {"ok", "error", "interrupted"}
 ERROR_CLASSES = {"connection", "auth", "permission", "llm", "timeout",
@@ -41,7 +41,7 @@ LLMS = {"anthropic", "openai", "other", "none"}
 OSES = {"linux", "darwin", "windows", "other"}
 ARCHES = {"x86_64", "arm64", "other"}
 FLAGS = {"no_llm", "no_sample_egress", "no_declared_constraints", "apply",
-         "json", "share"}
+         "json", "share", "say", "private", "pr"}
 
 # Which MCP tools a session actually called. These are OUR names -- the ones
 # registered in `mcp_server.build_server` -- so unlike HOSTS this is a

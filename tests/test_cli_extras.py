@@ -130,8 +130,13 @@ def test_init_snowflake_creates_a_user_that_can_actually_log_in():
 
 def _run_discover(args, cwd, env=None):
     import os
-    e = dict(os.environ)
-    e.pop("SNOWFLAKE_ACCOUNT", None)
+    # A developer's .env (loaded by other test modules) names real warehouses;
+    # CI has none. Scrub every connection variable so the test sees the same
+    # empty room in both places.
+    e = {k: v for k, v in os.environ.items()
+         if not k.startswith(("SNOWFLAKE_", "BIGQUERY_", "GOOGLE_", "PG", "POSTGRES",
+                               "DATABASE_URL", "DUCKDB_", "SEMLAYER_", "GCP_",
+                               "CLOUDSDK_"))}
     e.update(env or {})
     return subprocess.run([sys.executable, "-m", "semlayer.cli", "discover", *args],
                           cwd=cwd, env=e, capture_output=True, text=True)

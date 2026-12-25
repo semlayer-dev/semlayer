@@ -2,7 +2,7 @@
 
 ## Versioning
 
-The spec follows **semver**, declared in every document as `semantic_layer.spec_version`.
+The spec follows **semver**, declared in every document as `semantic_layer.spec_version` (`semantic_annotations.spec_version` in an annotations document, which shares the version number).
 
 - **PATCH** (0.1.0 → 0.1.1): clarifications, doc fixes, new *optional* enum values. All existing documents remain valid.
 - **MINOR** (0.1 → 0.2): new optional fields/objects. All existing documents remain valid; older consumers ignore unknown fields at their own risk (the schema is closed — validators pin to the document's declared version).

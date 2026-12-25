@@ -439,7 +439,7 @@ credentials, or it does not happen.
 | `semantic_search` | "where is revenue?" — tables, columns and metrics by keyword. The starting point once a layer is loaded |
 | `get_domains` | the business areas in the warehouse |
 | `get_tables` | what tables exist, their type, lifecycle, and `type_confidence` |
-| `table_detail` | columns, types, foreign keys, **required filters**, confidence per claim |
+| `table_detail` | columns, types, foreign keys, **required filters**, confidence per claim. Also the rest of what is known about the table: usage notes, access filters, and common queries with who verified each. A query marked `verified: false` is advisory (SPEC 2.9), and the answer says so |
 | `get_metrics` | defined measures and how to aggregate them |
 | `route_intent` | *which* table to use for an intent, when several could answer. Summary tables with an unverified mapping are offered under `aggregates` with their grain and a caveat, never listed under `use` (SPEC 2.7) |
 | `check_sql` | lint SQL against the layer: missing filters, fan-out, deprecated tables |
@@ -450,7 +450,7 @@ credentials, or it does not happen.
 | `run_sql` | run one read-only SELECT and return the rows, with the assumptions the answer rests on |
 | `review_questions` | what is uncertain in the layer, as questions — pull it when you ask, never pushed at you |
 | `review_question` | one question in full: every object it covers and the evidence |
-| `review_answer` | record a verdict. Takes effect immediately and records **who** decided |
+| `review_answer` | record a verdict. Takes effect immediately and records **who** decided; `say` attaches a sentence to the tables the question covers, with or without a verdict |
 | `review_decisions` | every verdict and who stands behind it |
 | `save_layer` | write the layer into your project, so your team has it |
 | `export_layer` | a snapshot in another tool's format (`dbt` today) |
@@ -620,6 +620,20 @@ losses: 3 deprecated tables not exported; hierarchies, aggregate routing and
         repo knowledge have no dbt primitive; confidence/provenance carried
         only in meta.semlayer
 ```
+
+What the export carries from the knowledge layer:
+
+| on the table | where it lands in dbt | reported as a loss |
+|---|---|---|
+| `usage_notes` | `meta.semlayer.usage_notes` on the model | no |
+| `required_filters`, `enforcement: required` | `meta.semlayer.required_filters`, and AND-ed into the `filter` of every exported metric based on the table. `scope: measures` skips counts | only when a filter has no form for your warehouse's dialect, or belongs to the table under a ratio's denominator |
+| `required_filters`, `enforcement: advisory` | `meta.semlayer.required_filters` only | yes |
+| `access_filters` | nowhere | yes |
+| `common_queries`, `verified: true` | `meta.semlayer.verified_queries` on the model, not `saved_queries` | yes |
+| `common_queries`, `verified: false` | nowhere | yes |
+
+dbt does not act on `meta`. The metric `filter` is the only row above that
+changes a number.
 
 Nothing keeps an export in step with the layer afterwards, and your agent
 keeps answering from the layer rather than from the copy — most of what makes

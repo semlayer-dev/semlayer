@@ -471,7 +471,7 @@ def stitch(member_paths: list[str | Path], hub_name: str, out_path: str | Path,
     """Build the hub for these members; `source` is the executor for inclusion tests (or None)."""
     members, entries = _load_members(member_paths, hub_name, Path(out_path).resolve().parent)
     hub = {"semantic_layer": {
-        "spec_version": "0.6.0", "name": hub_name,
+        "spec_version": "0.7.0", "name": hub_name,
         "generated_by": {"engine": __version__, "model": "none/heuristic"},
         "members": entries,
     }}

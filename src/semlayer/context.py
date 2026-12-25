@@ -59,6 +59,9 @@ _DECODE_RE = re.compile(
 _TABLE_HDRS = {"table", "table_name", "entity", "object", "dataset"}
 _COLUMN_HDRS = {"column", "column_name", "field", "field_name", "attribute"}
 _DESC_HDRS = {"description", "definition", "comment", "meaning", "business_description", "notes"}
+# Read only by `annotate`, which checks the value against the spec vocabulary:
+# a dictionary's `type` column as often holds a SQL type.
+_TYPE_HDRS = ("semantic_type", "type")
 
 
 @dataclass
@@ -78,6 +81,7 @@ class DictEntry:
     column: str
     description: str
     source: str
+    semantic_type: str | None = None  # as written; not checked against the vocabulary
 
 
 @dataclass
@@ -217,6 +221,7 @@ def parse_dictionary(filename: str, text: str, delimiter: str = ",") -> list[Dic
     if col_i is None or desc_i is None:
         return []
     tbl_i = _find(cols, _TABLE_HDRS)
+    type_i = next((cols.index(h) for h in _TYPE_HDRS if h in cols), None)
     out = []
     for row in reader:
         if len(row) <= max(col_i, desc_i) or not row[col_i].strip() or not row[desc_i].strip():
@@ -232,6 +237,8 @@ def parse_dictionary(filename: str, text: str, delimiter: str = ",") -> list[Dic
                 column=row[col_i].strip().lower(),
                 description=row[desc_i].strip(),
                 source=filename,
+                semantic_type=(row[type_i].strip().lower() or None
+                               if type_i is not None and len(row) > type_i else None),
             )
         )
     return out

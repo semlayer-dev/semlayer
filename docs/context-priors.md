@@ -18,6 +18,7 @@ semlayer infer snowflake -o layer.yaml \
 | `.md` / `.txt` / `.rst` / `.html` files | Heading-chunked; sections that mention a table or its columns join that table's LLM evidence (bounded, relevance-ranked) |
 | A **directory** or glob | Walked recursively (VCS/build dirs skipped) — point it at your docs folder or ETL repo |
 | `.csv` / `.tsv` **data dictionaries** | Detected by header shape (`table, column, description` — synonyms accepted); descriptions are mapped **deterministically** per column, no LLM needed. Works in `--no-llm` mode too |
+| Any of these, **after** inference | `semlayer annotate layer.yaml --context ...` reads them into the layer you already have, with no warehouse connection ([guide](annotate.md)) |
 
 Not supported by design: live wiki URLs (export Confluence/Notion/SharePoint
 pages to files first — a 5-minute step that avoids per-vendor auth

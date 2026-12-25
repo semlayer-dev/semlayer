@@ -16,7 +16,7 @@ OSS = Path(__file__).resolve().parent.parent
 
 def _doc():
     return {"semantic_layer": {
-        "spec_version": "0.6.0", "name": "shop", "warehouse": "duckdb:shop",
+        "spec_version": "0.7.0", "name": "shop", "warehouse": "duckdb:shop",
         "tables": [
             {"name": "fct_orders_hist", "source": "shop.fct_orders_hist",
              "primary_key": ["order_id"], "table_type": "snapshot_scd2",
