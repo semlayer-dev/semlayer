@@ -102,11 +102,18 @@ applied the advisory filter anyway, with the instruction in front of it;
 in the overlay arm, where there is no required filter beside it to compare
 against, it did so in 8 of 14. Telling a model that a filter is optional
 helps; it does not settle the matter. Of the other accepted-arm failures,
-one (MM-30) applies an accepted proposal that cancelled lines are not
-revenue, which its expected answer does not, so the fixture disagrees with
-itself there and the question should lose its tag or the proposal its
-acceptance; one (MMK-2) read "fiscal Q1" as the calendar quarter despite
-the note, a plain miss of the knowledge.
+one (MM-30) is not about knowledge at all: the agent summed the order
+header's `tot_amt` across a join to order lines, which multiplies every
+order by its line count and over-counts 3.7 times. The same SQL summing
+`line_amt` passes. The linter names this `fanout_aggregate`; the knowledge
+arms run without the lint repair round, so nothing caught it. The other
+(MMK-2) read "fiscal Q1" as the calendar quarter despite the note, a plain
+miss of the knowledge.
+
+An earlier version of this page said MM-30 failed because an accepted
+proposal (cancelled lines are not revenue) contradicted its expected
+answer. That was wrong: the fixture has no cancelled lines inside live
+orders, so that filter changes no total, and the expected SQL stands.
 
 ## What it does not tell you
 
