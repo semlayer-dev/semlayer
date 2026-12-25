@@ -131,7 +131,7 @@ def test_a_dead_worker_fails_the_run():
         describe_source(doc, stats, _FakeLLM(fail_on=victim), llm_workers=4)
 
 
-def test_messy_mart_replays_identically_at_any_worker_count():
+def test_messy_mart_replays_identically_at_any_worker_count(cassette_miss):
     """The committed cassettes are the real prompts; same bytes at 1 and 8."""
     try:
         from dotenv import load_dotenv
@@ -145,6 +145,6 @@ def test_messy_mart_replays_identically_at_any_worker_count():
             doc, stats = _profiled("messy_mart", llm=llm)
             describe_source(doc, stats, llm, llm_workers=workers)
         except CassetteMiss as e:
-            pytest.skip(str(e))
+            cassette_miss(e)
         docs.append(json.dumps(doc, sort_keys=True))
     assert docs[0] == docs[1]

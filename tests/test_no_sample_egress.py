@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 
 import duckdb
-import pytest
 import yaml
 
 OSS = Path(__file__).resolve().parent.parent
@@ -47,7 +46,7 @@ def _build(fixture):
     return con
 
 
-def test_no_sample_egress_sends_no_warehouse_cell_values():
+def test_no_sample_egress_sends_no_warehouse_cell_values(cassette_miss):
     """Intercept every Describe payload and prove no read cell value is in it.
 
     `_evidence` has an `enum_decodes` branch that is *not* gated on the flag. It
@@ -74,7 +73,7 @@ def test_no_sample_egress_sends_no_warehouse_cell_values():
         link_source(src, doc, stats, llm=llm, use_declared=False)
         drun.describe_source(doc, stats, llm, no_samples=True)
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         drun._evidence = orig
         con.close()
@@ -100,7 +99,7 @@ def test_no_sample_egress_sends_no_warehouse_cell_values():
     assert guessed <= 8, f"unexpectedly many echoed guess-decodes ({guessed})"
 
 
-def test_no_sample_egress_costs_at_most_a_point():
+def test_no_sample_egress_costs_at_most_a_point(cassette_miss):
     """Withholding cell values may trade a little, but must not cost real accuracy.
 
     messy_mart is the fixture where sample values genuinely help (ambiguous
@@ -114,7 +113,7 @@ def test_no_sample_egress_costs_at_most_a_point():
         llm2 = AnthropicProvider()
         noegress = infer(DuckDBSource(con), llm=llm2, no_sample_egress=True)
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         con.close()
 

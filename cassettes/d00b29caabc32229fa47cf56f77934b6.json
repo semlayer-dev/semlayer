@@ -1,0 +1,9 @@
+{
+ "model": "claude-sonnet-5",
+ "system_sha": "1d25ef67b201",
+ "response": "[{\"id\": 0, \"verdict\": \"reject\", \"reason\": \"Vague term 'vibe', unmodeled and undefined concept.\"}, {\"id\": 1, \"verdict\": \"reject\", \"reason\": \"Profitability undefined; no cost/profit metric modeled.\"}, {\"id\": 2, \"verdict\": \"reject\", \"reason\": \"Employee headcount and office floor data unmodeled.\"}, {\"id\": 3, \"verdict\": \"reject\", \"reason\": \"Ambiguous 'good'; no threshold or definition given.\"}, {\"id\": 4, \"verdict\": \"reject\", \"reason\": \"Completely ambiguous, no defined entities or metrics.\"}, {\"id\": 5, \"verdict\": \"reject\", \"reason\": \"Churn is undefined business term, not modeled as metric.\"}]",
+ "usage": {
+  "in": 5946,
+  "out": 386
+ }
+}

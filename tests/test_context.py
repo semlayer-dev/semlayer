@@ -202,7 +202,7 @@ def test_infer_with_context_no_llm():
 # ---------- integration: doc cracks a statistics-proof column (LLM) ----------
 
 
-def test_doc_cracks_statistics_proof_column():
+def test_doc_cracks_statistics_proof_column(cassette_miss):
     """yr_mth (YYYYMM ints) types as unknown from statistics; the wiki page
     that explains it must flip the LLM verdict to date."""
     bundle = load_context([str(CTX_DIR / "messy_mart_wiki.md")])
@@ -211,7 +211,7 @@ def test_doc_cracks_statistics_proof_column():
     try:
         doc = infer(DuckDBSource(con), llm=llm, context=bundle)
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         con.close()
     tables = {t["name"]: t for t in doc["semantic_layer"]["tables"]}
@@ -222,7 +222,7 @@ def test_doc_cracks_statistics_proof_column():
     assert any(p["signal"] == "docs" for p in tables["mth_cust_agg"].get("provenance", []))
 
 
-def test_doc_promotion_corrects_confident_heuristic():
+def test_doc_promotion_corrects_confident_heuristic(cassette_miss):
     """sts_cd_dim.sts_desc types as status_code at 0.85 from the name rule —
     above the escalation threshold, so the LLM never sees it. A doc naming
     the column must promote it into escalation, and the correction must land
@@ -233,7 +233,7 @@ def test_doc_promotion_corrects_confident_heuristic():
     try:
         doc = infer(DuckDBSource(con), llm=llm, context=bundle)
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         con.close()
     tables = {t["name"]: t for t in doc["semantic_layer"]["tables"]}

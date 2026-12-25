@@ -85,7 +85,7 @@ def test_a_dead_worker_fails_the_run():
         _profile("messy_mart", _FakeLLM(fail_on=victim), workers=4)
 
 
-def test_messy_mart_replays_identically_at_any_worker_count():
+def test_messy_mart_replays_identically_at_any_worker_count(cassette_miss):
     try:
         from dotenv import load_dotenv
         load_dotenv(OSS.parent / ".env")
@@ -97,5 +97,5 @@ def test_messy_mart_replays_identically_at_any_worker_count():
             docs.append(json.dumps(_profile("messy_mart", AnthropicProvider(), workers),
                                    sort_keys=True))
         except CassetteMiss as e:
-            pytest.skip(str(e))
+            cassette_miss(e)
     assert docs[0] == docs[1]

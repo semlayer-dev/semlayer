@@ -83,6 +83,43 @@ _LAYER_TABLE = """  - name: t{n}
 """
 
 
+def _cassette_miss(e: Exception, *, cassette_dir: Path | None = None) -> None:
+    """Re-raise a CassetteMiss, or skip only when there is nothing to replay.
+
+    The handler this replaces was `except CassetteMiss: pytest.skip(str(e))`,
+    and it turned the one signal that matters into a passing build. Cassettes
+    are committed, so a miss does not mean "no recording available" -- it means
+    an engine change moved a prompt away from the recording that exists. That
+    is a RESULT. Three tests in `test_cq_harness.py`, the ablation gate among
+    them, skipped for weeks' worth of a single change with CI showing green,
+    and the headline CQ pass-rate went unmeasured without one red tick.
+
+    An absence is still an absence: in a fresh clone with no cassettes at all
+    and no key there is genuinely nothing to run, and that skips. The
+    distinction is whether the recordings are THERE, not whether this one is.
+    """
+    d = cassette_dir or (Path(__file__).resolve().parents[1] / "cassettes")
+    if not d.is_dir() or not any(d.glob("*.json")):
+        pytest.skip(f"no cassettes to replay and no API key: {e}")
+    raise AssertionError(
+        f"a committed recording exists for this suite but not for this prompt, so an "
+        f"engine change moved the prompt: {e}\n"
+        f"Re-record deliberately and name every model the suite uses -- the default "
+        f"command refreshes the cheap model only. If the move is intended, the "
+        f"re-record belongs in the same change that moved it."
+    ) from e
+
+
+@pytest.fixture(scope="session")
+def cassette_miss():
+    """`_cassette_miss` as a fixture, so no test has to import conftest.
+
+    Session-scoped on purpose: a module-scoped fixture cannot depend on a
+    function-scoped one, and `test_cq_harness.setup` is module-scoped.
+    """
+    return _cassette_miss
+
+
 @pytest.fixture
 def built_fixture():
     """The path to a built DuckDB fixture, or a SKIP if it is not built.

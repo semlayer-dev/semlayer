@@ -1,0 +1,9 @@
+{
+ "model": "claude-haiku-4-5-20251001",
+ "system_sha": "4df9b8e6e218",
+ "response": "```json\n{\n  \"action\": \"sql\",\n  \"sql\": \"SELECT COUNT(DISTINCT oh.ord_id) AS total_orders\\nFROM ord_hdr oh\\nJOIN cust_mstr cm ON oh.cust_id = cm.cust_id\\n  AND oh.ord_dt BETWEEN cm.eff_start_dt AND COALESCE(cm.eff_end_dt, DATE '9999-12-31')\\nWHERE cm.seg_cd = 'ENT'\",\n  \"reason\": \"Counts orders by customers with ENT segment at order time using SCD2 as-of join on order date.\"\n}\n```",
+ "usage": {
+  "in": 9365,
+  "out": 167
+ }
+}

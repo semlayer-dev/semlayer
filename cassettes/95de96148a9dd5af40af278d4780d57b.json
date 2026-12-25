@@ -1,0 +1,9 @@
+{
+ "model": "claude-sonnet-5",
+ "system_sha": "1d25ef67b201",
+ "response": "[{\"id\": 0, \"verdict\": \"accept\", \"reason\": \"Maps directly to total_tot_sls_amt metric.\"}, {\"id\": 1, \"verdict\": \"accept\", \"reason\": \"Maps directly to ord_hdr_count metric.\"}, {\"id\": 2, \"verdict\": \"accept\", \"reason\": \"Matches avg_tot_amt_per_order metric definition.\"}, {\"id\": 3, \"verdict\": \"accept\", \"reason\": \"Maps directly to total_rtn_amt metric.\"}, {\"id\": 4, \"verdict\": \"accept\", \"reason\": \"Maps to sub_evt_count and total_mrr_amt metrics.\"}, {\"id\": 5, \"verdict\": \"accept\", \"reason\": \"Maps directly to total_line_amt_completed metric.\"}, {\"id\": 6, \"verdict\": \"accept\", \"reason\": \"Computable ratio of two defined order amount metrics.\"}, {\"id\": 7, \"verdict\": \"accept\", \"reason\": \"Channel dimension and order metrics support this comparison.\"}, {\"id\": 8, \"verdict\": \"accept\", \"reason\": \"Joinable via category_dim, ord_ln metrics exist.\"}, {\"id\": 9, \"verdict\": \"reject\", \"reason\": \"Vague 'relationship' and mismatched aggregate grains/sources.\"}, {\"id\": 10, \"verdict\": \"accept\", \"reason\": \"Computable using total_rtn_amt and total_line_amt_completed.\"}, {\"id\": 11, \"verdict\": \"accept\", \"reason\": \"Store dimension and order metrics support this breakdown.\"}]",
+ "usage": {
+  "in": 6293,
+  "out": 1789
+ }
+}

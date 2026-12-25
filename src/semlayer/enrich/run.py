@@ -649,6 +649,14 @@ def _monetary_metrics(t: dict, status_col: dict | None, seen: set) -> list[dict]
             continue
         if c.get("semantic_type") != "monetary_value":
             continue
+        # Money, but is it an AMOUNT? `monetary_value` covers both a line total
+        # and a price per unit, and only the first sums. Read the column's own
+        # aggregations rather than re-deriving it here, so there is one answer
+        # to "can this be summed" and the profile stage owns it. Without this,
+        # a unit_price column mints `total_unit_price` -- a currency-formatted
+        # number that answers nothing, reported by a user on a price list.
+        if "sum" not in ((c.get("aggregations") or {}).get("allowed") or []):
+            continue
         # `total_tax` already says total; `total_total_tax` said it twice.
         # Only the full word: messy_mart's `tot_amt` keeps `total_tot_amt`,
         # which its gold, docs and export tests all name.

@@ -29,14 +29,14 @@ from semlayer.source import DuckDBSource  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def doc():
+def doc(cassette_miss):
     mod = importlib.import_module("generators.messy_mart")
     con = duckdb.connect(":memory:")
     mod.build(con)
     try:
         d = infer(DuckDBSource(con), llm=AnthropicProvider())
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         con.close()
     return d
@@ -230,6 +230,73 @@ def test_run_carries_the_quoting_hint_on_a_parse_refusal():
     assert "double quotes" not in refused          # the raw message says nothing
     hint = quoting_hint(SPACED, sql)
     assert hint and '"Applied Status"' in hint     # the hint does
+
+
+# A price per unit sums to nothing meaningful. The layer records that by
+# leaving `sum` out of `allowed`; these pin that the linter SAYS it, because a
+# fact recorded and never surfaced is one nobody acts on.
+RATES = {"semantic_layer": {"tables": [{
+    "name": "lines", "columns": [
+        {"name": "unit_price", "entity_role": "measure", "semantic_type": "monetary_value",
+         "aggregations": {"allowed": ["avg", "min", "max"], "default": "avg"}},
+        {"name": "line_amount", "entity_role": "measure", "semantic_type": "monetary_value",
+         "aggregations": {"allowed": ["sum", "avg", "min", "max", "count"], "default": "sum"}},
+        {"name": "quantity", "entity_role": "measure", "semantic_type": "quantity",
+         "aggregations": {"allowed": ["sum", "avg", "min", "max", "count"], "default": "sum"}},
+        {"name": "line_no", "entity_role": "measure", "semantic_type": "quantity",
+         "aggregations": {"allowed": ["sum", "avg", "min", "max", "count"], "default": "sum"}},
+    ]}]}}
+
+
+def test_summing_a_rate_is_refused_with_the_arithmetic_that_would_be_right():
+    r = lint_sql(RATES, "SELECT SUM(unit_price) AS total_unit_price FROM lines")
+    assert _rules(r) == {"non_additive_aggregate"}
+    f = r["findings"][0]
+    assert "rate per unit" in f["message"] and "avg, min, max" in f["message"]
+    # the weighted average, not avg(unit_price), which is its own trap
+    assert "SUM(lines.line_amount) / SUM(lines.quantity)" in f["fix"]
+
+
+def test_the_weighted_average_hint_does_not_divide_by_an_ordinal():
+    """`line_no` profiles as a quantity and is the first such column here.
+
+    The naive pick produced "SUM(line_amount) / SUM(line_no)" -- wrong
+    arithmetic inside a sentence correcting someone else's arithmetic.
+    """
+    f = lint_sql(RATES, "SELECT SUM(unit_price) FROM lines")["findings"][0]
+    assert "line_no" not in f["fix"]
+
+
+def test_correct_arithmetic_over_a_rate_still_passes():
+    """A rate times a count IS an amount; only a bare column under SUM is wrong."""
+    for sql in ("SELECT SUM(line_amount) FROM lines",
+                "SELECT SUM(quantity * unit_price) FROM lines",
+                "SELECT AVG(unit_price) FROM lines",
+                "SELECT MIN(unit_price), MAX(unit_price) FROM lines",
+                "SELECT SUM(line_amount) / SUM(quantity) FROM lines"):
+        assert lint_sql(RATES, sql)["ok"], sql
+
+
+def test_rate_columns_are_classified_as_the_golds_say():
+    """The rule is fitted to the hand-authored golds, so it is pinned to them.
+
+    `tpcds_clean` draws the line this test is really about: `cs_list_price` is
+    a unit price and `cs_ext_list_price` is price x quantity, so an amount
+    marker must beat a rate token. `wholesale_cost` stays additive because bare
+    "cost" is not a rate -- only the unit pair is.
+    """
+    from semlayer.profile.run import non_additive
+
+    for name in ("unit_price", "unit_cost", "list_price", "to_usd_rate", "disc_pct",
+                 "cs_list_price", "cs_sales_price", "i_current_price", "prod_unit_cost",
+                 "discount_pct", "tip_rate", "category_pct_of_month_volume",
+                 "revenue_per_order"):
+        assert non_additive(name), f"{name} should be non-additive"
+    for name in ("cs_ext_list_price", "cs_ext_sales_price", "cs_ext_wholesale_cost",
+                 "cs_wholesale_cost", "cr_return_ship_cost", "cs_ext_ship_cost",
+                 "line_amount", "tot_amt", "quantity", "qty", "order_total",
+                 "total_price", "person_count"):
+        assert not non_additive(name), f"{name} should be additive"
 
 
 def test_no_terminal_escapes_reach_a_model_or_a_browser():

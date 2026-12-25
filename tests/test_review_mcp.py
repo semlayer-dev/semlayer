@@ -25,7 +25,7 @@ from semlayer.validate import validate_document  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def doc():
+def doc(cassette_miss):
     import importlib
     mod = importlib.import_module("generators.messy_mart")
     con = duckdb.connect(":memory:")
@@ -33,7 +33,7 @@ def doc():
     try:
         d = infer(DuckDBSource(con), llm=AnthropicProvider())
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         con.close()
     return d
