@@ -439,12 +439,12 @@ credentials, or it does not happen.
 | `semantic_search` | "where is revenue?" — tables, columns and metrics by keyword. The starting point once a layer is loaded |
 | `get_domains` | the business areas in the warehouse |
 | `get_tables` | what tables exist, their type, lifecycle, and `type_confidence` |
-| `table_detail` | columns, types, foreign keys, **required filters**, confidence per claim. Also the rest of what is known about the table: usage notes, access filters, and common queries with who verified each. A query marked `verified: false` is advisory (SPEC 2.9), and the answer says so |
+| `table_detail` | columns, types, foreign keys, **required filters**, confidence per claim. Also the rest of what is known about the table: usage notes, access filters, and common queries with who verified each. A query marked `verified: false` is advisory (SPEC 2.9), and the answer says so. What came from [your own notes](#telling-it-what-you-know) is marked `private`, and changes somebody has proposed are under `pending_proposals` |
 | `get_metrics` | defined measures and how to aggregate them |
 | `route_intent` | *which* table to use for an intent, when several could answer. Summary tables with an unverified mapping are offered under `aggregates` with their grain and a caveat, never listed under `use` (SPEC 2.7) |
 | `check_sql` | lint SQL against the layer: missing filters, fan-out, deprecated tables |
 | `compile_metric` | generate correct SQL for a metric, with the filters already applied |
-| `infer` | **build the layer**, from inside the conversation. Reads your warehouse; ask first |
+| `infer` | **build the layer**, from inside the conversation. Reads your warehouse; ask first. `context` takes paths to your own documents, as `infer --context` does |
 | `cancel_infer` | stop a run that is going |
 | `context_for_question` | **start every question here.** The part of the layer that bears on it, plus the claims underneath that nobody has confirmed |
 | `run_sql` | run one read-only SELECT and return the rows, with the assumptions the answer rests on |
@@ -452,6 +452,8 @@ credentials, or it does not happen.
 | `review_question` | one question in full: every object it covers and the evidence |
 | `review_answer` | record a verdict. Takes effect immediately and records **who** decided; `say` attaches a sentence to the tables the question covers, with or without a verdict |
 | `review_decisions` | every verdict and who stands behind it |
+| `propose_knowledge` | record something you said about your data. A note takes effect for you at once; a rule that would change a number becomes a proposal |
+| `annotate_from_docs` | read a handbook or data dictionary into your notes. Asks before any text goes to a model |
 | `save_layer` | write the layer into your project, so your team has it |
 | `export_layer` | a snapshot in another tool's format (`dbt` today) |
 
@@ -548,25 +550,27 @@ measured:
 4. **The answer first, assumptions under it.** Every result carries
    `assumptions` — each unconfirmed claim the answer rested on, with what the
    engine saw and whether accepting it would change any behaviour. Your agent
-   should render them and offer to record a correction in one word.
+   should render them. Changes somebody has proposed to those tables are
+   listed too, as not applied.
 
 ```
 Customers by segment: SMB 521, CON 495, ENT 484.
 
 Assumed: seg_cd's values mean consumer / small-medium business / enterprise
-(the engine guessed; nobody has confirmed it). Say "yes" and I'll record it.
+(the engine guessed; nobody has confirmed it).
 ```
 
 ## Saying "yes, that's right"
 
-The assumptions under an answer are answerable. One word records it:
+The assumptions under an answer are answerable. Your agent does not ask each
+time, but one word records it:
 
 ```
 Customers by segment: SMB 521, CON 495, ENT 484.
 Assumed: seg_cd holds a short code, grouped as a type code (nobody has
-confirmed it). Say "yes" and I'll record it.
+confirmed it).
 
-> yes
+> yes, that's right
 
 Recorded for 3 columns, in your name. That claim won't come up again.
 ```
@@ -585,8 +589,9 @@ every verdict records which it was, and the agent is held to a line:
 | accept anything that **unlocks** behaviour — a decode guess a metric's filter is written against, an aggregate table becoming routable, a discovered filter, a conflict, two columns being the same thing | **you**. The agent proposes with its reasoning and waits |
 | reject, or set a different value | **you**. Both assert something the engine never claimed |
 
-Your name comes from `git config user.name` where the layer lives — the same
-name the CLI records — or your agent asks once. Never invented, and never
+Your name comes from `semlayer mcp --by NAME` or `SEMLAYER_USER` if you set
+one, then `git config user.name` where the layer lives — the same name the CLI
+records — or your agent asks once. Never invented, and never
 your MCP client's name: a file that says "claude-desktop" decided something
 is a file that lies. `review_decisions` shows the `signal` column, which is
 where this becomes visible: `agent` means nobody has confirmed it yet.
@@ -602,6 +607,75 @@ So `review_questions` and `review_question` work normally, and
 `review_answer` and `save_layer` tell you to run
 `semlayer review <hub.yaml> --members`, which puts each verdict in the right
 file. `export_layer` works on a set, since it writes somewhere new.
+
+## Telling it what you know
+
+You ask for revenue and the number is too high, because it counts cancelled
+orders. Say so:
+
+```
+> revenue never counts cancelled orders
+
+Recorded as a proposal: on ord_hdr, every query must apply sts_cd <> 'X'.
+It is not applied, so today's figure still includes them. The layer's owner
+decides.
+
+> also, finance closes the books on the 5th
+
+Noted on ord_hdr, for you.
+```
+
+Nothing has to be phrased as a command. When you state a fact about a table,
+the agent calls `propose_knowledge`, reads back what it recorded once, and
+carries on. What happens next depends on whether it could change a number:
+
+| You said | What happens |
+|---|---|
+| a note, another name, an advisory filter, a query worth keeping, what a table is when the layer does not say | applied at once, for you only |
+| "leave that table out" | the table drops out of your listings and search. Asked for by name, it still answers |
+| a filter that must apply, a table to avoid or that is out of use, a type, a key, what a code means, a metric | a proposal. No number changes until the owner accepts it. Until then an answer over that table says what is proposed |
+| something that does not check out: no such column, not a condition | nothing is recorded, and the reason comes back |
+
+It all goes in one file of yours, `~/.semlayer/annotations/<layer name>.yaml`,
+written as you speak. A new chat finds it again, and so does a newer copy of the
+layer. The layer file is never touched. It is the same file
+[`semlayer annotate --private`](annotate.md#a-layer-you-do-not-own) writes, and
+[`semlayer promote`](promote.md) hands it to the owner.
+
+`status` reports it as `overlay`: the path, how many `rows` it holds, how many
+`pending_proposals`, which ones the owner has `decided`, and `base_missing`,
+the notes whose table has gone. `overlay` is `null` when you have no such file.
+In `context_for_question` your own lines are tagged `[private]`.
+
+**Whose name goes on it.** The server cannot tell who is typing. Start it with a
+name and what you say is recorded as yours:
+
+```json
+{ "mcpServers": { "semlayer": { "command": "semlayer", "args": ["mcp", "--by", "Ana"] } } }
+```
+
+`SEMLAYER_USER=Ana` in `~/.semlayer/.env` does the same. With neither, it is
+recorded as the agent's, for example `claude-code/opus`, and whoever reviews it
+sees that.
+
+### From a document
+
+"Read our finance handbook" calls `annotate_from_docs` with the path, which has
+to be on the machine the server runs on. With a model key set, the first call
+sends nothing. It comes back with `confirm_required` and the files in
+`would_send`, and your agent asks you: that text goes to your LLM provider, on
+your key. Don't pass files containing secrets.
+
+Say no and it can still run with `no_llm`, which reads data dictionaries and the
+decodes and ratios a pattern can prove. [annotate.md](annotate.md) lists what
+each pass picks up. The answer reports what is in effect, what was proposed, and
+what the document said that could not be recorded, with the reason.
+
+### Over a set
+
+You can keep notes over a [hub](sets.md), naming tables as `member/table`.
+Proposals pending inside a member's file are not counted here, and `status` says
+so with `members_not_included`. Load the member to see them.
 
 ## Keeping it, and handing it on
 

@@ -1,0 +1,119 @@
+# The `proposals[]` a reviewed messy_mart would carry: one of each kind still
+# pending, and one the owner rejected. Kept out of the gold because a gold says
+# what the engine should infer, and these are things only a person could say.
+proposals:
+- id: p-3dad3181
+  kind: required_filter
+  target: ord_ln
+  value:
+    expr: line_sts_cd <> 'X'
+    enforcement: required
+    scope: measures
+  reason: Cancelled lines are not revenue.
+  by: bola
+  signal: human
+  date: '2026-10-28'
+  status: pending
+- id: p-ded8770c
+  kind: deprecation
+  target: stg_orders_raw
+  value:
+    replacement: ord_hdr
+    reason: Raw loads. Everything usable is in ord_hdr.
+  by: bola
+  signal: human
+  date: '2026-10-28'
+  status: pending
+- id: p-5e241c68
+  kind: foreign_key
+  target: stg_orders_raw.raw_ord_id
+  value:
+    references: ord_hdr.ord_id
+    relationship: many_to_one
+  reason: The loader copies the key across unchanged.
+  by: bola
+  signal: human
+  date: '2026-10-28'
+  status: pending
+- id: p-b913ab0c
+  kind: column_type
+  target: cust_mstr.src_sys_id
+  value:
+    semantic_type: enum
+    entity_role: dimension
+  reason: Three known systems, and finance groups by them.
+  by: bola
+  signal: human
+  date: '2026-10-28'
+  status: pending
+- id: p-7523de66
+  kind: table_type
+  target: sku_xref
+  value:
+    table_type: operational
+  reason: Only the EDI feed reads it.
+  by: assistant
+  signal: agent
+  date: '2026-10-29'
+  status: pending
+- id: p-c3d37600
+  kind: metric
+  target: metrics/returned_revenue
+  value:
+    name: returned_revenue
+    type: simple
+    measure: ord_rtn.rtn_amt
+    agg: sum
+  reason: Finance nets returns off every month.
+  by: bola
+  signal: human
+  date: '2026-10-29'
+  status: pending
+- id: p-f407d2c9
+  kind: description
+  target: ord_hdr.crt_dt
+  value:
+    text: The day the row was loaded. Never use it as the order date.
+  by: bola
+  signal: human
+  date: '2026-10-29'
+  status: pending
+- id: p-3f0939ad
+  kind: routing_avoid
+  target: mth_cust_agg
+  value:
+    intent: order revenue analysis
+    table: mth_cust_agg
+    reason: It has no store key, so store totals cannot be read from it.
+  by: assistant
+  signal: agent
+  date: '2026-10-29'
+  evidence:
+  - finance-handbook.md#Reporting
+  status: pending
+- id: p-e9520ab7
+  kind: enum_decode
+  target: cust_mstr.seg_cd
+  value:
+    value: ENT
+    meaning: Enterprise, 500 seats or more
+    decode_source: human
+  by: bola
+  signal: human
+  date: '2026-10-29'
+  status: pending
+- id: p-faffee39
+  kind: required_filter
+  target: ord_hdr
+  value:
+    expr: sts_cd <> 'P'
+    enforcement: required
+    scope: all
+  reason: Pending orders are not revenue.
+  by: bola
+  signal: human
+  date: '2026-10-27'
+  status: rejected
+  decided_by: raffi
+  decided: '2026-10-30'
+  note: Operations counts pending orders. Finance filters them in its own reports.

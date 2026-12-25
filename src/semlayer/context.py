@@ -304,9 +304,10 @@ def apply_dictionary(doc: dict, entries: list[DictEntry]) -> None:
             e = matched.get(c["name"].lower())
             if e is None:
                 continue
-            if not c.get("description"):
+            seeds = not c.get("description")
+            if seeds:
                 c["description"] = e.description[:200]
-            _note(c, f"description seeded from {e.source}")
+            _note(c, f"description seeded from {e.source}", "description" if seeds else None)
 
 
 def apply_doc_decodes(doc: dict, chunks: list[DocChunk]) -> None:
@@ -404,5 +405,6 @@ def _same_meaning(a: str, b: str) -> bool:
     return a == b or a in b or b in a
 
 
-def _note(c: dict, detail: str) -> None:
-    c.setdefault("provenance", []).append({"signal": "docs", "detail": detail[:160]})
+def _note(c: dict, detail: str, wrote: str | None = None) -> None:
+    entry = {"signal": "docs", **({"field": wrote} if wrote else {}), "detail": detail[:160]}
+    c.setdefault("provenance", []).append(entry)

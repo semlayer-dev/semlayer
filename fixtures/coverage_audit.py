@@ -32,9 +32,11 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 GOLDS = ROOT / "fixtures" / "golds"
 BUILD = ROOT / "fixtures" / "build"
+ANNOTATIONS = ROOT / "fixtures" / "annotations"
 sys.path.insert(0, str(ROOT / "src"))
 
 from semlayer.profile.stats import SAMPLE_THRESHOLD  # noqa: E402
+from semlayer.validate import validate_annotations  # noqa: E402
 
 
 def gold(name: str) -> dict:
@@ -99,6 +101,41 @@ def row_stats(db: pathlib.Path) -> tuple[int, int]:
     return sum(counts), sum(1 for n in counts if n >= SAMPLE_THRESHOLD)
 
 
+def _rows(rows: list[dict]) -> list[dict]:
+    """These annotation rows, and the column rows inside them."""
+    return [x for r in rows for x in (r, *(r.get("columns") or []))]
+
+
+def knowledge(name: str) -> dict:
+    """What people are recorded as having said about one fixture.
+
+    Read from `fixtures/annotations/`: `<fixture>.<person>.yaml` is that
+    person's annotations document, `<fixture>.proposals.yaml` the `proposals[]`
+    a reviewed copy of the gold would carry.
+    """
+    fields: collections.Counter = collections.Counter()
+    kinds: collections.Counter = collections.Counter()
+    status: collections.Counter = collections.Counter()
+    missing = 0
+    for path in sorted(ANNOTATIONS.glob(f"{name}.*.yaml")):
+        doc = yaml.safe_load(path.read_text())
+        sa = doc.get("semantic_annotations", doc)
+        for p in sa.get("proposals") or []:
+            kinds[p["kind"]] += 1
+            status[p["status"]] += 1
+        if sa is doc:
+            continue
+        for row in _rows([*(sa.get("tables") or []), *(sa.get("metrics") or [])]):
+            for key, value in row.items():
+                if key not in ("ref", "columns"):
+                    fields[key] += len(value) if isinstance(value, list) else 1
+        fields["routing"] += len(sa.get("routing") or [])
+        found = validate_annotations(doc, {"semantic_layer": gold(name)}).warnings
+        missing += sum(1 for w in found if w.startswith("base_missing"))
+    return {"annotations": dict(fields), "proposals_by_kind": dict(kinds),
+            "proposals_by_status": dict(status), "base_missing": missing}
+
+
 def audit() -> dict:
     per_fixture = {}
     for path in sorted(GOLDS.glob("*.yaml")):
@@ -122,6 +159,7 @@ def audit() -> dict:
             "aggregate_tables": len(doc.get("aggregate_tables") or []),
             "fiscal_in_gold": fiscal_in_gold(doc),
             "fiscal_in_data": fiscal_in_data(db),
+            "knowledge": knowledge(name),
             "built": db.exists(),
         }
     return per_fixture
@@ -160,6 +198,8 @@ def report(per_fixture: dict) -> None:
     print(f"  fixtures asserting a fiscal calendar  {fiscal_gold}"
           f"  (have fiscal columns in data: {fiscal_data})")
 
+    _knowledge(per_fixture)
+
     print("\nGAPS IN THE FIXTURE CORPUS, with the cheapest route")
     if fiscal_data > fiscal_gold:
         print(f"  ANNOTATE   {fiscal_data - fiscal_gold} fixture(s) have fiscal columns "
@@ -187,6 +227,35 @@ def report(per_fixture: dict) -> None:
         print("  REGENERATE no table crosses the sampling threshold -> the sampling "
               "path has never been scored against gold")
     _external(levels)
+
+
+def _knowledge(per_fixture: dict) -> None:
+    """Report what people said about the fixtures, and what nobody has said yet."""
+    print("\nKNOWLEDGE (fixtures/annotations)")
+    schema = json.loads((ROOT / "spec" / "semantic-annotations.schema.json").read_text())
+    kinds = schema["$defs"]["proposal"]["properties"]["kind"]["enum"]
+    asked: set[str] = set()
+    for name, f in per_fixture.items():
+        k = f["knowledge"]
+        if not k["annotations"] and not k["proposals_by_kind"]:
+            continue
+        said, by_status = k["annotations"], k["proposals_by_status"]
+        print(f"  {name}")
+        print(f"    usage_notes authored   {said.get('usage_notes', 0)}")
+        print(f"    advisory filters       {said.get('advisory_filters', 0)}")
+        print("    other rows             " + (", ".join(
+            f"{key} {n}" for key, n in sorted(said.items())
+            if n and key not in ("usage_notes", "advisory_filters")) or "none"))
+        print(f"    proposals by status    {_counts(by_status)}")
+        print(f"    proposals by kind      {_counts(k['proposals_by_kind'])}")
+        print(f"    base_missing           {k['base_missing']}")
+        asked |= set(k["proposals_by_kind"])
+    unasked = [x for x in kinds if x not in asked]
+    print(f"  proposal kinds no fixture has: {', '.join(unasked) or 'none'}")
+
+
+def _counts(counter: dict) -> str:
+    return ", ".join(f"{key} {n}" for key, n in sorted(counter.items())) or "none"
 
 
 def _annotated_m2m() -> list[tuple[str, dict]]:

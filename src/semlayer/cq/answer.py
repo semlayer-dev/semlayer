@@ -99,6 +99,11 @@ def _hit_tables(doc: dict, question: str) -> list[str]:
     return out
 
 
+def _visible(doc: dict) -> list[dict]:
+    """The tables to offer: all but those this reader asked to leave out."""
+    return [t for t in doc["semantic_layer"]["tables"] if not t.get("_private_hidden")]
+
+
 def _coverage_tables(doc: dict, question: str, tables: list[str]) -> list[str]:
     """One owning table per question content word not yet covered by `tables`.
 
@@ -124,10 +129,11 @@ def _coverage_tables(doc: dict, question: str, tables: list[str]) -> list[str]:
 def _neighbors(doc: dict, seeds: list[str]) -> list[str]:
     """Direct join neighbours of the seed tables (facts are useless without their dims)."""
     out: list[str] = []
+    hidden = {t["name"] for t in doc["semantic_layer"]["tables"] if t.get("_private_hidden")}
     for r in doc["semantic_layer"].get("relationships", []):
         a, b = r["from"]["table"], r["to"]["table"]
         for name, other in ((a, b), (b, a)):
-            if name in seeds and other not in out:
+            if name in seeds and other not in out and other not in hidden:
                 out.append(other)
     return out
 
@@ -158,7 +164,7 @@ def _select_tables(doc: dict, question: str) -> tuple[list[str], list[dict]]:
     # compact index of everything else so the agent knows what exists
     index = [{"name": t["name"], "type": t.get("table_type"),
               "description": (t.get("description") or "")[:60]}
-             for t in doc["semantic_layer"]["tables"]
+             for t in _visible(doc)
              if t["name"] not in detailed and t.get("lifecycle") not in ("deprecated", "orphaned")]
     return detailed, index
 
@@ -186,15 +192,69 @@ def _access_filter_line(f: dict) -> str:
     return f"  access_filter: {expr} (user_attribute: {f['user_attribute']})"
 
 
-def _usage_note_lines(notes: list[str]) -> list[str]:
+# On whatever came from the reader's own annotations and not from the layer.
+# It appears only beside such content, so a layer read without annotations
+# renders byte for byte as it did before there were any.
+_PRIVATE = "[private] "
+
+
+def _tag(private: object) -> str:
+    return _PRIVATE if private else ""
+
+
+def _usage_note_lines(notes: list) -> list[str]:
     """Usage notes as `rule:` lines, bounded in number and length."""
-    return [f"  rule: {n[:_PINNED_NOTE_CHARS if i < _PINNED_NOTES else _NOTE_CHARS]}"
-            for i, n in enumerate(notes[:_MAX_NOTES])]
+    out = []
+    for i, n in enumerate(notes[:_MAX_NOTES]):
+        text, private = (n["text"], n["private"]) if isinstance(n, dict) else (n, False)
+        cut = _PINNED_NOTE_CHARS if i < _PINNED_NOTES else _NOTE_CHARS
+        out.append(f"  rule: {_tag(private)}{text[:cut]}")
+    return out
 
 
-def _table_header(d: dict) -> list[str]:
+def _names(obj: dict) -> str:
+    """A table's or column's other names, the private ones tagged."""
+    private = (obj.get("private") or {}).get("synonyms") or []
+    return ", ".join(_tag(s in private) + s for s in obj.get("synonyms") or [])
+
+
+def _context_lines(d: dict) -> list[str]:
+    """`ai_context` as `note:` lines: the layer's, then this reader's own."""
+    text = d.get("ai_context") or ""
+    private = (d.get("private") or {}).get("ai_context") or ""
+    shared = text.removesuffix(private).rstrip("\n") if private else text
+    lines = [f"  note: {shared[:120]}"] if shared else []
+    if private:
+        lines.append(f"  note: {_PRIVATE}{' '.join(private.split())[:_PINNED_NOTE_CHARS]}")
+    return lines
+
+
+def _column_line(c: dict) -> str:
+    """One column: type, role, key, decodes and what it holds."""
+    private = c.get("private") or {}
+    bits = [c["name"], c.get("sql_type", ""), c.get("semantic_type", "")]
+    fk = c.get("foreign_key")
+    if fk:
+        bits.append(f"-> {fk['references']}")
+    if c.get("enum_values"):
+        decs = ", ".join(f"{e['value']}={e['meaning']}" for e in c["enum_values"][:12])
+        bits.append(f"[{decs}]")
+    if c.get("synonyms"):
+        bits.append(f"(aka {_names(c)})")
+    desc = (c.get("description") or "")[:50]
+    line = "  " + " ".join(b for b in bits if b)
+    if desc:
+        line += f" — {_tag(private.get('description'))}{desc}"
+    if private.get("ai_context"):
+        line += f" — {_PRIVATE}{' '.join(private['ai_context'].split())[:_PINNED_NOTE_CHARS]}"
+    return line
+
+
+def _table_header(d: dict, dialect: str) -> list[str]:
     """Header lines for one table: identity, grain, SCD mechanics, notes, rules, filters, pk."""
-    lines = [f"TABLE {d['name']} ({d.get('table_type')}) — {d.get('description', '')[:100]}"]
+    from semlayer.knowledge import dialect_text
+    own = _tag((d.get("private") or {}).get("description"))
+    lines = [f"TABLE {d['name']} ({d.get('table_type')}) — {own}{d.get('description', '')[:100]}"]
     if d.get("UNUSABLE"):
         rep = d.get("deprecation", {}).get("replacement", "?")
         lines[0] += f"  [UNUSABLE: deprecated — columns withheld; answer from {rep} instead]"
@@ -203,8 +263,9 @@ def _table_header(d: dict) -> list[str]:
         scope = ("amount aggregations (SUM/AVG), not counts" if f.get("scope") == "measures"
                  else "all queries")
         reason = f" — {f['reason'][:90]}" if f.get("reason") else ""
-        lines.append(f"  required_filter [{f.get('enforcement', 'required')}; {scope}]: "
-                     f"{f['expr']}{reason}")
+        lines.append(f"  required_filter {_tag(f.get('private'))}"
+                     f"[{f.get('enforcement', 'required')}; {scope}]: "
+                     f"{dialect_text(f['expr'], dialect)}{reason}")
     lines.extend(_access_filter_line(f) for f in d.get("access_filters", []))
     if d.get("grain"):
         lines.append(f"  grain: {d['grain']}")
@@ -216,8 +277,9 @@ def _table_header(d: dict) -> list[str]:
         if sc.get("natural_key"):
             bits.append(f"natural_key={','.join(sc['natural_key'])}")
         lines.append("  scd2: " + " ".join(bits))
-    if d.get("ai_context"):
-        lines.append(f"  note: {d['ai_context'][:120]}")
+    if d.get("synonyms"):
+        lines.append(f"  aka: {_names(d)}")
+    lines.extend(_context_lines(d))
     lines.extend(_usage_note_lines(d.get("usage_notes", [])))
     pk = d.get("primary_key")
     if pk:
@@ -228,10 +290,11 @@ def _table_header(d: dict) -> list[str]:
 def _compact_table(doc: dict, name: str) -> str:
     """Render one table's full detail block for the semantic context."""
     from semlayer import mcp_server
+    from semlayer.knowledge import document_dialect
     d = mcp_server.get_table(doc, name)
     if "error" in d:
         return ""
-    lines = _table_header(d)
+    lines = _table_header(d, document_dialect(doc))
     if d.get("UNUSABLE"):
         return "\n".join(lines)
     for r in d.get("relationships", []):
@@ -244,16 +307,7 @@ def _compact_table(doc: dict, name: str) -> str:
             lines.append(f"  child: {frm['table']}.{fc} -> {d['name']}.{tc}"
                          f" (one_to_many: joining {frm['table']} multiplies {d['name']} rows —"
                          f" aggregate {frm['table']} first or use EXISTS/IN)")
-    for c in d.get("columns", []):
-        bits = [c["name"], c.get("sql_type", ""), c.get("semantic_type", "")]
-        fk = c.get("foreign_key")
-        if fk:
-            bits.append(f"-> {fk['references']}")
-        if c.get("enum_values"):
-            decs = ", ".join(f"{e['value']}={e['meaning']}" for e in c["enum_values"][:12])
-            bits.append(f"[{decs}]")
-        desc = (c.get("description") or "")[:50]
-        lines.append("  " + " ".join(b for b in bits if b) + (f" — {desc}" if desc else ""))
+    lines.extend(_column_line(c) for c in d.get("columns", []))
     return "\n".join(lines)
 
 
@@ -285,7 +339,7 @@ def _render_sections(doc: dict, detailed: list[str], index: list[dict], question
     metrics_lines = [
         f"METRIC {m['name']}: {_formula(m)}"
         + (f" WHERE {m['filter']}" if m.get("filter") else "")
-        + (f"  [aka {', '.join(m['synonyms'][:2])}]" if m.get("synonyms") else "")
+        + (f"  [aka {_metric_names(m)}]" if m.get("synonyms") else "")
         for m in mcp_server.list_metrics(doc) if _relevant(m)
     ]
     routing_lines = [_routing_line(r) for r in mcp_server.routing(doc, question)[:4]]
@@ -296,9 +350,16 @@ def _render_sections(doc: dict, detailed: list[str], index: list[dict], question
             + "\nOTHER TABLES:\n" + "\n".join(index_lines))
 
 
+def _metric_names(m: dict) -> str:
+    """The first two of the layer's names for a metric, and all of this reader's own."""
+    private = (m.get("private") or {}).get("synonyms") or []
+    shared = [s for s in m["synonyms"] if s not in private]
+    return ", ".join([*shared[:2], *(_PRIVATE + s for s in private)])
+
+
 def _routing_line(r: dict) -> str:
     """One ROUTING line: `use` is an instruction, an offered summary is not (SPEC 2.7)."""
-    line = f"ROUTING '{r['intent']}': use {', '.join(r.get('use', []))}"
+    line = f"ROUTING {_tag(r.get('private'))}'{r['intent']}': use {', '.join(r.get('use', []))}"
     if r.get("avoid"):
         line += "; avoid " + ", ".join(a["table"] for a in r["avoid"])
     if r.get("aggregates"):

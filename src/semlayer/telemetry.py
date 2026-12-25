@@ -127,6 +127,21 @@ def note(**fields) -> None:
     _pending.update(fields)
 
 
+def count_statements(cells: dict[str, int], kinds: dict[str, int]) -> None:
+    """Add to this run's counts of what people wrote about their data.
+
+    Added up rather than replaced: a server process records many statements
+    and writes one event. Counts of our own words only. The statements, and
+    what they are about, are never passed here.
+    """
+    try:
+        for name, more in (("cells", cells), ("kinds", kinds)):
+            held = _pending.get(name) or {}
+            note(**{name: {k: held.get(k, 0) + more.get(k, 0) for k in {**held, **more}}})
+    except Exception:
+        pass  # telemetry must never break the tool
+
+
 def _environment() -> dict:
     """Machine facts, identical on every event from a given machine.
 

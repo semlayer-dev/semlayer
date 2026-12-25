@@ -227,16 +227,19 @@ def test_llm_writes_prose_and_returns_statements(tmp_path):
     assert _col(doc, "blob")["description"] == "The raw payload."
     assert _col(doc, "id")["description"] == "Order key."
     notes = t["knowledge"]["usage_notes"]
-    assert len(notes) == 2 and len(notes[1]) == 300
+    assert len(notes) == 2 and len(notes[1]) == 220
     assert r.notes_truncated == ["orders"]
     assert "required_filters" not in t["knowledge"]
     assert r.unplaced == [
         {"table": "orders", "kind": "filter", "text": "Exclude cancelled orders.",
-         "source": "handbook.md"},
-        {"table": "orders", "kind": "other", "text": "Something.", "source": "handbook.md"}]
+         "source": "handbook.md", "reason": "the documents do not settle a condition over "
+                                            "this table's columns"},
+        {"table": "orders", "kind": "other", "text": "Something.", "source": "handbook.md",
+         "reason": "it is not a filter, a deprecation or a route"}]
     details = {p["detail"]: p for p in t["provenance"]}
     assert set(details) == {"description from handbook.md", "usage_notes from handbook.md"}
     assert all(p["by"] == "ana" and p["date"] for p in details.values())
+    assert {p["field"] for p in details.values()} == {"description", "usage_notes"}
     _valid(doc)
 
 

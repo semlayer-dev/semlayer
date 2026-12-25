@@ -199,6 +199,10 @@ def _check(q, verdict: str, decided_by: str, doc: dict) -> dict | None:
         why = review.check_set(q, verdict.split(":", 1)[1], doc)
         if why:
             return _refuse(why, f"set takes {review.set_shape(q)!r} here.")
+    why = review.check_proposal(doc, q, base)
+    if why:
+        return _refuse(why, "Tell the user why. They can reject it, or leave it open and "
+                            "have its author propose it again.")
     return None
 
 

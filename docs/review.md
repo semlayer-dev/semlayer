@@ -204,6 +204,31 @@ the same thing twice writes it once. `--decisions` prints it under the verdict:
 | written to | `review_notes` | `review_notes`, and each table's `ai_context` |
 | decides the question | no | no |
 
+## Proposals
+
+Most questions come from the engine. A proposal comes from somebody who could
+not, or should not, write the change: a reader with
+[annotations of their own](promote.md), or a sentence in a document.
+
+```
+4. [proposal] 1 proposal: ord_hdr: every query on this table must apply sts_cd <> 'P'
+   ana proposed it on 2026-12-24: Pending orders are not revenue.
+   required_filter on ord_hdr: {"expr": "sts_cd <> 'P'", "enforcement": "required", "scope": "all"}
+   checks: parses: ok; is_condition: ok; columns_resolve: ok
+   accept -> the value is written onto its target; reject -> nothing is written; the proposal stays on record as rejected
+   key: p-faffee39
+```
+
+Accepting checks the claim again, because the layer may have moved since, then
+writes the value and marks the object `reviewed`. `--decisions` names both the
+person who proposed it and the person who decided. There is no `set`: reject it
+and state what is true with [`semlayer annotate`](annotate.md).
+
+An agent can propose, and can leave a `--note`. It cannot accept or reject one.
+
+On a hub, the queue shows proposals recorded on the hub. One about a member's
+table is accepted in that member's file.
+
 ## Hubs: one answer across the members
 
 A hub's own queue is its seam: the cross-member joins and same-entity pairs

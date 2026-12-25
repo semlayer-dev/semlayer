@@ -22,6 +22,13 @@ so, per element:
   absent from incoming   the warehouse no longer has it -> `orphaned`, the
                          same transition a drop gets. Never deleted.
 
+An inferred element can still hold a sentence somebody wrote: a usage note
+does not make a table `reviewed`. So prose and knowledge have a second rule,
+per field. Where provenance names the `field` a person, an agent or a document
+authored, that field stands unless the new inference brings an author at least
+as strong for the same field. A corrected handbook therefore replaces what the
+old one said, and never what a person said.
+
 Scope matters as much as the rule. The incoming document knows about the
 tables it profiled and nothing else, so its silence about `cust_mstr` is not
 evidence that `cust_mstr` is gone. Everything outside the scope is left
@@ -44,6 +51,12 @@ CONTENT_KEYS = ("description", "ai_context", "synonyms", "confidence", "provenan
                 "freshness", "knowledge", "source")
 
 
+# fields that can be authored without the element being reviewed, together with
+# every list under `knowledge`
+PROSE_KEYS = ("description", "ai_context", "synonyms")
+RANK = {"human": 3, "agent": 2, "docs": 1}
+
+
 @dataclass
 class MergeReport:
     """What the merge did, in the terms a reviewer checks."""
@@ -56,6 +69,7 @@ class MergeReport:
     orphaned: list[str] = field(default_factory=list)
     protected: list[str] = field(default_factory=list)
     preserved: list[str] = field(default_factory=list)
+    authored: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     relationships_added: list[str] = field(default_factory=list)
     metrics_added: list[str] = field(default_factory=list)
@@ -94,6 +108,58 @@ def _replace_content(base: dict, new: dict) -> bool:
             # the new inference asserts nothing here; leave what is there
             continue
     return changed
+
+
+def _value(obj: dict, key: str) -> object:
+    return obj.get(key) if key in PROSE_KEYS else (obj.get("knowledge") or {}).get(key)
+
+
+def _ranks(obj: dict) -> dict[str, int]:
+    """The strongest signal that authored each field this rule covers."""
+    out: dict[str, int] = {}
+    for p in obj.get("provenance") or []:
+        key, rank = p.get("field"), RANK.get(p.get("signal"), 0)
+        if key and rank and (key in PROSE_KEYS or key in (obj.get("knowledge") or {})):
+            out[key] = max(rank, out.get(key, 0))
+    return {key: rank for key, rank in out.items() if _value(obj, key)}
+
+
+def _reauthored(base: dict, new: dict, key: str) -> bool:
+    """Whether `new` brings an author for a field as strong as the one `base` has."""
+    held = _ranks(base).get(key, 0)
+    return bool(held) and _ranks(new).get(key, 0) >= held
+
+
+def _hold_authored(base: dict, new: dict, fresh: dict, where: str,
+                   report: MergeReport) -> dict:
+    """A copy of `new` in which what somebody wrote in `base` stands.
+
+    `fresh` is the incoming element as it arrived, before anything else was
+    held back in `new`. The entry that names an author travels with the value
+    it is about: without it the next merge would not know the field is held.
+    """
+    ranks = _ranks(base)
+    if not ranks:
+        return new
+    new = dict(new)
+    replaced = {key for key in ranks if _reauthored(base, fresh, key)}
+    for key in sorted(ranks.keys() - replaced):
+        if _value(new, key) not in (None, _value(base, key)):
+            report.authored.append(f"{where} ({key})")
+        if key in PROSE_KEYS:
+            new[key] = base[key]
+        elif "knowledge" in new:
+            new["knowledge"] = {**new["knowledge"], key: base["knowledge"][key]}
+    if "provenance" in new:
+        def about(entries: list[dict] | None, keys: set[str]) -> list[dict]:
+            return [p for p in entries or [] if p.get("field") in keys
+                    and p.get("signal") in RANK]
+
+        authors = [*about(base.get("provenance"), ranks.keys() - replaced),
+                   *about(fresh.get("provenance"), replaced)]
+        dropped = [*about(new["provenance"], set(ranks))]
+        new["provenance"] = [*(p for p in new["provenance"] if p not in dropped), *authors]
+    return new
 
 
 # evidence that can only come from comparing two tables. A partial inference
@@ -156,7 +222,8 @@ def _guess_over_fact(base_c: dict, new_c: dict) -> bool:
 def _hold_unchanged(base_c: dict, new_c: dict, where: str, report: MergeReport) -> dict:
     """What a re-inference of an unchanged column may not rewrite: a copy of new_c with it held."""
     new_c = dict(new_c)
-    if _same_evidence(base_c, new_c) and base_c["description"] != new_c["description"]:
+    if (_same_evidence(base_c, new_c) and base_c["description"] != new_c["description"]
+            and not _reauthored(base_c, new_c, "description")):
         _keep_prose(base_c, new_c, ("description",))
         report.descriptions_kept.append(where)
     if _same_conclusion(base_c, new_c):
@@ -200,7 +267,8 @@ def _merge_columns(base_t: dict, new_t: dict, report: MergeReport,
                                report, where)
             continue
         before = _snapshot(base_c)
-        new_c = _hold_unchanged(base_c, new_c, where, report)
+        new_c = _hold_authored(base_c, _hold_unchanged(base_c, new_c, where, report), new_c,
+                               where, report)
         if _keeps_cross_table_evidence(base_c, scope):
             held = {k: base_c[k] for k in CROSS_TABLE_KEYS if k in base_c}
             _replace_content(base_c, new_c)
@@ -269,15 +337,18 @@ def merge_layer(base: dict, incoming: dict, scope: set[str] | None = None) -> Me
         same_shape = ({c["name"] for c in base_t.get("columns", [])
                        if c.get("lifecycle") != "orphaned"}
                       == {c["name"] for c in new_t.get("columns", [])})
-        if same_shape and not _protected(base_t) and any(
-                base_t.get(k) and new_t.get(k) and base_t[k] != new_t[k]
-                for k in ("description", "ai_context")):
+        fresh_t = new_t
+        reworded = tuple(k for k in ("description", "ai_context")
+                         if base_t.get(k) and new_t.get(k) and base_t[k] != new_t[k]
+                         and k not in _ranks(base_t))
+        if same_shape and not _protected(base_t) and reworded:
             new_t = dict(new_t)
-            _keep_prose(base_t, new_t, ("description", "ai_context"))
+            _keep_prose(base_t, new_t, reworded)
             report.descriptions_kept.append(name)
         if _protected(base_t):
             report.protected.append(name)
         else:
+            new_t = _hold_authored(base_t, new_t, fresh_t, name, report)
             held = ({k: base_t[k] for k in TABLE_CROSS_KEYS if k in base_t}
                     if blind else {})
             _replace_content(base_t, {k: v for k, v in new_t.items() if k != "columns"})
@@ -308,7 +379,7 @@ def _snapshot(obj: dict) -> str:
 
 def render_report(r: MergeReport) -> str:
     """The changeset a reviewer reads before opening the diff."""
-    if not r.touched and not r.protected:
+    if not r.touched and not r.protected and not r.authored:
         return "merge: nothing changed"
     out = [f"# Merge report ({len(r.scope)} table(s) in scope)"]
     for label, items in (("Tables added", r.tables_added),
@@ -319,6 +390,7 @@ def render_report(r: MergeReport) -> str:
                          ("Relationships added", r.relationships_added),
                          ("Metrics added", r.metrics_added),
                          ("Protected (reviewed/certified, content kept)", r.protected),
+                         ("Preserved (authored)", r.authored),
                          ("Kept (FK evidence from tables outside the scope)", r.preserved),
                          ("Descriptions kept (type and statistics unchanged)",
                           r.descriptions_kept),
