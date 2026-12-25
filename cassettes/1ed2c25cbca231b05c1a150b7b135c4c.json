@@ -1,0 +1,9 @@
+{
+ "model": "claude-haiku-4-5-20251001",
+ "system_sha": "4df9b8e6e218",
+ "response": "```json\n{\n  \"action\": \"sql\",\n  \"sql\": \"SELECT SUM(tot_amt) AS total_order_revenue FROM ord_hdr JOIN date_dim ON ord_hdr.date_key = date_dim.date_key WHERE src_sys_id <> 'LEGACY' AND sts_cd <> 'X' AND ((date_dim.yr_nbr = 2024 AND date_dim.mth_nbr >= 2) OR (date_dim.yr_nbr = 2025 AND date_dim.mth_nbr <= 1))\",\n  \"reason\": null\n}\n```",
+ "usage": {
+  "in": 3060,
+  "out": 154
+ }
+}

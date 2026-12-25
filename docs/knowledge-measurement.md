@@ -66,10 +66,45 @@ money.
 
 | Fixture | Answerer | `layer` | `layer+accepted` | `layer+overlay` |
 |---|---|---|---|---|
-| messy_mart | claude-haiku-4-5 | not yet measured on release X | not yet measured on release X | not yet measured on release X |
+| messy_mart | claude-haiku-4-5-20251001 | 0/14 (0.0) | 2/14 (0.143) | 0/14 (0.0) |
 
-Numbers go here from the command's output, with the release that produced
-them, whichever way they fall.
+Measured 2026-12-25 on `main` at 61d274f, which reports engine 0.7.0b8 and
+is not a release. The 42 answers are recorded, so the command replays them
+without a key. Numbers go here from the command's output, with what produced
+them, whichever way they fall. These fell badly, and the reason is worth more
+than the numbers.
+
+## What the first measurement found
+
+The `layer` arm scoring 0 is the design working: every question needs the
+cancelled-order rule, and that arm does not have it.
+
+`layer+accepted` should have had it, and did. In 12 of its 14 answers the
+agent applied `sts_cd <> 'X'`, and on the two fiscal-year questions it put
+February through April in the right year. It still scored 2, because in
+those same 12 answers it also applied the analyst's advisory filter,
+`src_sys_id <> 'LEGACY'`, which no expected answer applies. Re-scoring the
+recorded SQL with that one predicate removed, and changing nothing else,
+gives 13 of 14. The one that still fails (MM-30) applies an accepted
+proposal that cancelled lines are not revenue; its expected answer does not,
+so the fixture disagrees with itself there and the question should lose its
+tag or the proposal its acceptance.
+
+`layer+overlay` is the worse case the design predicts: the cancelled-order
+rule is still a proposal there, so it is absent, while the advisory filter
+is present and was applied in 12 of 14 answers. It can only lose.
+
+The advisory filter was not applied because the model was careless. It was
+applied because the context renders it on a line that begins
+`required_filter [advisory; all queries]`, and the prompt's first rule is to
+apply every `required_filter` even when the question seems to contradict it.
+A filter marked advisory in the format was presented as a required one with
+a tag, and the agent obeyed the label rather than the tag. That is a defect
+in how advisory knowledge is rendered, not in the knowledge, and until it is
+fixed an advisory filter costs every question whose answer does not happen
+to apply it. The fix changes the rendered context, which changes the
+recordings, so the arms will be re-measured when it lands. The table above
+is what the current engine does.
 
 ## What it does not tell you
 
@@ -82,6 +117,7 @@ them, whichever way they fall.
 - The annotations include an advisory filter that no expected answer applies:
   it leaves out orders migrated from a legacy system. An agent that applies it
   gets a wrong total in both arms that have it. That is a cost of the
-  knowledge, and it is counted.
+  knowledge, and it is counted; the first measurement above shows it was the
+  whole cost.
 - `routing_avoid` is barely tested. An agent that reads the monthly summary's
   columns can see for itself that there is no store in it.
