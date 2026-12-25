@@ -94,6 +94,20 @@ def test_the_contexts_differ_where_they_should(arms):
     assert rule not in private and "avoid mth_cust_agg" not in private
 
 
+def test_an_advisory_filter_is_never_rendered_as_a_required_one(arms):
+    """The first paid measurement: the agent applied the analyst's advisory filter in
+    12 of 14 answers because it was printed as `required_filter [advisory; ...]` under
+    a SYSTEM rule that applies every required_filter. The words must differ."""
+    for arm in ("layer+accepted", "layer+overlay"):
+        ctx = semantic_context(arms[arm], REVENUE)
+        assert "required_filter [advisory" not in ctx and "[advisory;" not in ctx
+        assert "advisory_filter " in ctx and "src_sys_id <> 'LEGACY'" in ctx
+        line = next(ln for ln in ctx.splitlines() if "advisory_filter" in ln)
+        assert "not a required_filter" in line and "caveat" in line
+    accepted = semantic_context(arms["layer+accepted"], REVENUE)
+    assert "required_filter [required; amount aggregations (SUM/AVG), not counts]: sts_cd <> 'X'" in accepted
+
+
 def test_the_contexts_are_deterministic(arms, questions):
     """A recording is keyed on the prompt: one that moved would never replay."""
     again = ka.load_arms(OSS, "messy_mart")

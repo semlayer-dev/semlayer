@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An advisory filter is rendered in the answer context on its own `advisory_filter`
+  line, with the instruction to leave it out unless the question asks and to name it
+  as a caveat. It was printed as `required_filter [advisory; ...]` under the rule
+  that applies every required_filter, and the first knowledge measurement found the
+  agent applying it in 12 of 14 answers. Required filters render exactly as before.
+
 ### Spec 0.7.0: a layer can hold a suggestion without believing it
 
 Someone who knows that finance never counts cancelled orders had two choices:

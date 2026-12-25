@@ -1,0 +1,9 @@
+{
+ "model": "claude-haiku-4-5-20251001",
+ "system_sha": "4df9b8e6e218",
+ "response": "```json\n{\n  \"action\": \"sql\",\n  \"sql\": \"SELECT SUM(oh.tot_amt) AS total_order_revenue FROM ord_hdr oh JOIN date_dim dd ON oh.date_key = dd.date_key WHERE dd.yr_nbr = 2024 AND dd.qtr_nbr = 1 AND oh.sts_cd <> 'X'\",\n  \"reason\": \"Fiscal Q1 2024 is Feb\u2013Apr 2024. Applied required_filter sts_cd <> 'X' for revenue aggregation.\"\n}\n```",
+ "usage": {
+  "in": 3088,
+  "out": 143
+ }
+}

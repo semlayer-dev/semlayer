@@ -1,0 +1,9 @@
+{
+ "model": "claude-haiku-4-5-20251001",
+ "system_sha": "4df9b8e6e218",
+ "response": "```json\n{\n  \"action\": \"sql\",\n  \"sql\": \"SELECT SUM(ord_ln.line_amt) AS total_order_revenue FROM ord_hdr JOIN ord_ln ON ord_hdr.ord_id = ord_ln.ord_id WHERE ord_hdr.sts_cd <> 'X' AND ord_ln.line_sts_cd <> 'X'\",\n  \"reason\": \"Line-item revenue with both required filters applied; join multiplies rows as documented.\"\n}\n```",
+ "usage": {
+  "in": 3089,
+  "out": 126
+ }
+}

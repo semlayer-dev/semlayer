@@ -1,9 +1,0 @@
-{
- "model": "claude-haiku-4-5-20251001",
- "system_sha": "4df9b8e6e218",
- "response": "```json\n{\n  \"action\": \"sql\",\n  \"sql\": \"SELECT COUNT(oh.ord_id) AS order_count\\nFROM ord_hdr oh\\nJOIN date_dim dd ON oh.date_key = dd.date_key\\nWHERE oh.src_sys_id <> 'LEGACY'\\n  AND dd.yr_nbr = 2024\\n  AND dd.mth_nbr IN (2, 3, 4)\",\n  \"reason\": \"Fiscal Q1 starts Feb 1; for fiscal year beginning 2024, that is Feb\u2013Apr 2024.\"\n}\n```",
- "usage": {
-  "in": 2921,
-  "out": 156
- }
-}
