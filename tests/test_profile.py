@@ -76,7 +76,7 @@ FLOORS_LLM = {
 
 
 @pytest.mark.parametrize("fixture", list(FLOORS_LLM))
-def test_profile_with_llm_escalation_meets_floor(fixture):
+def test_profile_with_llm_escalation_meets_floor(fixture, cassette_miss):
     import importlib
 
     from semlayer.llm.provider import AnthropicProvider, CassetteMiss
@@ -87,7 +87,7 @@ def test_profile_with_llm_escalation_meets_floor(fixture):
     try:
         draft = profile_source(DuckDBSource(con), llm=llm)
     except CassetteMiss as e:
-        pytest.skip(f"cassette missing and no API key: {e}")
+        cassette_miss(e)
     finally:
         con.close()
     assert validate_document(draft).ok
@@ -99,7 +99,7 @@ def test_profile_with_llm_escalation_meets_floor(fixture):
     assert s.role_accuracy >= ra
 
 
-def test_no_egress_delta_within_tolerance():
+def test_no_egress_delta_within_tolerance(cassette_miss):
     """--no-sample-egress must cost only a small, MEASURED accuracy delta
     (measured 2026-07-18: 0.904 -> 0.894 with LLM tier on messy_mart)."""
     import importlib
@@ -111,7 +111,7 @@ def test_no_egress_delta_within_tolerance():
     try:
         draft = profile_source(DuckDBSource(con), no_sample_values=True, llm=AnthropicProvider())
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         con.close()
     gold = yaml.safe_load((OSS / "fixtures" / "golds" / "messy_mart.yaml").read_text())

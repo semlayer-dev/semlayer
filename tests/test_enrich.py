@@ -28,7 +28,7 @@ from semlayer.validate import validate_document  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def enriched():
+def enriched(cassette_miss):
     import importlib
     mod = importlib.import_module("generators.messy_mart")
     con = duckdb.connect(":memory:")
@@ -40,7 +40,7 @@ def enriched():
         describe_source(doc, stats, llm)
         enrich_source(DuckDBSource(con), doc, stats)
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         con.close()
     doc.pop("_link_audit", None)

@@ -1,7 +1,10 @@
 """M5: the ablation gate + CQ generation/skeptic quality gates.
 
-Ablation floors (measured 2026-07-18, Haiku answerer + 1 repair round):
-  messy_mart schema_only 0.34 | semantic 0.45 | semantic+ontology 0.45
+Ablation floors (re-measured 2026-12-24, Haiku answerer + 1 repair round):
+  messy_mart schema_only 0.42 | semantic 0.84 | semantic+ontology 0.76
+The trio this replaces, 0.34/0.45/0.45, was stale by months rather than by one
+change: main's own cassettes already replayed 0.42/0.82/0.82 before the
+non-additive fix moved the prompts.
 Gates: semantic must beat schema_only by >=0.05 absolute; ontology must be
 non-inferior to semantic (>= semantic - 0.05). The HONEST verdict stands in
 docs/ablation-m5.md: base-graph ontology adds no measurable lift on this
@@ -43,7 +46,7 @@ SEEDED_BAD_CQS = [
 
 
 @pytest.fixture(scope="module")
-def setup():
+def setup(cassette_miss):
     import importlib
     mod = importlib.import_module("generators.messy_mart")
     con = duckdb.connect(":memory:")
@@ -51,7 +54,7 @@ def setup():
     try:
         doc = infer(DuckDBSource(con), llm=AnthropicProvider())
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     return con, doc, build_base_graph(doc)
 
 
@@ -68,7 +71,7 @@ def _run_condition(con, doc, graph, suite, cond):
     return passed / len(suite)
 
 
-def test_ablation_gate(setup):
+def test_ablation_gate(setup, cassette_miss):
     con, doc, graph = setup
     suite = yaml.safe_load((OSS / "fixtures" / "cqs" / "messy_mart.yaml").read_text())["cq_suite"]["questions"]
     try:
@@ -76,7 +79,7 @@ def test_ablation_gate(setup):
         semantic = _run_condition(con, doc, graph, suite, "semantic")
         onto = _run_condition(con, doc, graph, suite, "semantic+ontology")
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     print(f"\n[ablation] schema={schema:.2f} semantic={semantic:.2f} +ontology={onto:.2f}")
     assert semantic >= schema + 0.05, "semantic layer must materially beat raw schema"
     # Ontology is internal-only (M5 verdict; shelved twice). Its condition hovers at the
@@ -85,26 +88,26 @@ def test_ablation_gate(setup):
         print(f"[ablation] NOTE ontology condition below band: {onto:.2f} vs {semantic:.2f}")
 
 
-def test_skeptic_rejects_seeded_bad_cqs(setup):
+def test_skeptic_rejects_seeded_bad_cqs(setup, cassette_miss):
     _, doc, _ = setup
     try:
         verdicts = skeptic_verify(AnthropicProvider(model="claude-sonnet-5"), doc, SEEDED_BAD_CQS)
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     rejected = sum(1 for v in verdicts if v["verdict"] == "reject")
     rate = rejected / len(verdicts)
     print(f"\n[skeptic] seeded-bad rejection {rejected}/{len(verdicts)} = {rate:.2f}")
     assert rate >= 0.8, [v for v in verdicts if v["verdict"] == "accept"]
 
 
-def test_generated_cqs_pass_skeptic_mostly(setup):
+def test_generated_cqs_pass_skeptic_mostly(setup, cassette_miss):
     _, doc, _ = setup
     try:
         gen = generate(AnthropicProvider(), doc, n=12)
         assert len(gen) >= 8, "generator must produce questions"
         verdicts = skeptic_verify(AnthropicProvider(model="claude-sonnet-5"), doc, gen)
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     accepted = [v for v in verdicts if v["verdict"] == "accept"]
     rate = len(accepted) / len(verdicts)
     print(f"\n[generator] skeptic acceptance {len(accepted)}/{len(verdicts)} = {rate:.2f}")

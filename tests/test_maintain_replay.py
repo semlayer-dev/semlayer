@@ -27,7 +27,7 @@ from semlayer.validate import validate_document  # noqa: E402
 
 
 @pytest.fixture()
-def world():
+def world(cassette_miss):
     import importlib
     mod = importlib.import_module("generators.messy_mart")
     con = duckdb.connect(":memory:")
@@ -36,7 +36,7 @@ def world():
     try:
         doc = infer(src, llm=AnthropicProvider())
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     suite = yaml.safe_load((OSS / "fixtures" / "cqs" / "messy_mart.yaml").read_text())
     yield con, src, doc, suite["cq_suite"]["questions"]
     con.close()

@@ -29,14 +29,14 @@ from semlayer.source import DuckDBSource  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def doc():
+def doc(cassette_miss):
     mod = importlib.import_module("generators.messy_mart")
     con = duckdb.connect(":memory:")
     mod.build(con)
     try:
         d = infer(DuckDBSource(con), llm=AnthropicProvider())
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         con.close()
     return d

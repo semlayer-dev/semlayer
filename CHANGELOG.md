@@ -40,6 +40,43 @@ Found by driving the real ask loop in a browser rather than by testing the
 function that formats the message. A message that exists to be read by a
 model has to be tested through the surface the model reads it from.
 
+### A moved prompt no longer reports as a passing build
+
+`except CassetteMiss: pytest.skip(str(e))` appeared at 21 sites across 13 test
+files, and it cannot tell two different things apart. "There are no
+recordings" is an absence and should skip. "The recordings are here and this
+prompt is not among them" is an engine change having moved a prompt, which is
+a result -- and it was being reported as green.
+
+It had already happened. The non-additive fix above rewrote the `METRICS:`
+block, 29 of 38 prompts in each semantic condition stopped matching, and three
+tests in `test_cq_harness.py` went quiet: the ablation gate among them, which
+is the headline CQ pass-rate and the kill-criterion gate for the ontology.
+Ordinary CI showed four green checks throughout. The three were found by
+comparing skip COUNTS against main (1553 passed / 41 skipped became 1554 / 44)
+rather than by anything reporting them.
+
+`conftest.cassette_miss` now decides: it skips only when the cassette
+directory holds no recordings at all, and otherwise raises, naming the key and
+saying to re-record every model the suite uses rather than run the default
+command. All 21 sites use it. Its own two branches are pinned by
+`tests/test_cassette_miss.py`, because a defect whose symptom is a passing
+build cannot be caught by the suite noticing it later.
+
+### Ablation floors re-measured
+
+`docs/ablation-m5.md` published `0.34 / 0.45 / 0.45` for messy_mart. Replaying
+the cassettes committed on main produced `0.42 / 0.82 / 0.82`, so the document
+had been stale for months -- understated by nearly half on the column that
+carries its argument. Now `0.42 / 0.84 / 0.76`, re-measured 2026-12-24 over 63
+fresh recordings.
+
+The document's conclusion is unchanged and slightly strengthened: the base
+ontology graph adds no measurable lift, and now sits a shade below the flat
+semantic layer. `schema_only` did not move by a digit, which is the control --
+that context carries no metrics, so nothing in it should have changed. fan_trap
+still carries its July figures and is marked as such; it is not in this harness.
+
 ### A price per unit is no longer added up
 
 Reported from a price list loaded in the browser: the layer offered a metric

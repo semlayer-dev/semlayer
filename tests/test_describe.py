@@ -37,7 +37,7 @@ Respond ONLY JSON: [{"id": n, "correct": bool, "useful": bool, "issue": "<=12 wo
 TABLE_TYPE_FLOORS = {"fan_trap": 0.99, "obt": 0.99, "messy_mart": 0.85}
 
 
-def _pipeline(fixture, use_declared=False):
+def _pipeline(fixture, cassette_miss, use_declared=False):
     import importlib
     mod = importlib.import_module(f"generators.{fixture}")
     con = duckdb.connect(":memory:")
@@ -48,7 +48,7 @@ def _pipeline(fixture, use_declared=False):
         link_source(DuckDBSource(con), doc, stats, llm=llm, use_declared=use_declared)
         describe_source(doc, stats, llm)
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     finally:
         con.close()
     doc.pop("_link_audit", None)
@@ -82,7 +82,7 @@ def test_a_declared_key_is_not_a_human_written_description():
     assert commented["description"] == "what a person wrote", "priors are never overwritten"
 
 
-def test_declared_keys_do_not_suppress_descriptions():
+def test_declared_keys_do_not_suppress_descriptions(cassette_miss):
     """A declared key is provenance for the KEY, never for the description.
 
     Every other LLM-on test here runs `use_declared=False`, which was chosen
@@ -92,7 +92,7 @@ def test_declared_keys_do_not_suppress_descriptions():
     of any warehouse that declares primary keys. fan_trap declares them, and
     its prompts are unchanged by the declarations, so this replays.
     """
-    doc, _ = _pipeline("fan_trap", use_declared=True)
+    doc, _ = _pipeline("fan_trap", cassette_miss, use_declared=True)
     tables = doc["semantic_layer"]["tables"]
     declared = [t for t in tables
                 if any(pv.get("signal") == "catalog_prior"
@@ -106,8 +106,8 @@ def test_declared_keys_do_not_suppress_descriptions():
     assert not undescribed, f"undescribed columns: {undescribed[:5]}"
 
 
-def test_describe_full_coverage_and_conformance():
-    doc, _ = _pipeline("messy_mart")
+def test_describe_full_coverage_and_conformance(cassette_miss):
+    doc, _ = _pipeline("messy_mart", cassette_miss)
     assert validate_document(doc).ok
     tables = doc["semantic_layer"]["tables"]
     assert all(t.get("description") for t in tables), "every table described"
@@ -154,14 +154,14 @@ def _judge_run(judge, items):
     return results
 
 
-def test_description_judge_floor():
+def test_description_judge_floor(cassette_miss):
     """Sonnet-judged correct+useful >= 0.80 (M3 target; measured 0.889)."""
-    doc, stats = _pipeline("messy_mart")
+    doc, stats = _pipeline("messy_mart", cassette_miss)
     judge = AnthropicProvider(model="claude-sonnet-5")
     try:
         results = _judge_run(judge, _judge_items(doc, stats))
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     ok = sum(1 for v in results if v.get("correct") and v.get("useful"))
     rate = ok / len(results)
     print(f"\n[describe judge] {ok}/{len(results)} = {rate:.3f}")
@@ -169,8 +169,8 @@ def test_description_judge_floor():
 
 
 @pytest.mark.parametrize("fixture", list(TABLE_TYPE_FLOORS))
-def test_table_type_meets_floor(fixture):
-    doc, _ = _pipeline(fixture)
+def test_table_type_meets_floor(fixture, cassette_miss):
+    doc, _ = _pipeline(fixture, cassette_miss)
     gold = yaml.safe_load((OSS / "fixtures" / "golds" / f"{fixture}.yaml").read_text())
     gt = {t["name"]: t.get("table_type", "unknown") for t in gold["semantic_layer"]["tables"]}
     dt = {t["name"]: t["table_type"] for t in doc["semantic_layer"]["tables"]}
@@ -229,7 +229,7 @@ def _rotate_onto_siblings(out):
 
 
 @pytest.mark.parametrize("arm", ["shuffled", "generic", "name_restatement"])
-def test_judge_rejects_broken_descriptions(arm):
+def test_judge_rejects_broken_descriptions(arm, cassette_miss):
     """The floor above is only a quality signal if it collapses on bad input.
 
     Without this, `test_description_judge_floor` could be scoring 0.867 for
@@ -244,12 +244,12 @@ def test_judge_rejects_broken_descriptions(arm):
     that it is sensitive to subtle degradation -- for that, the one data point
     is the FK candidate widening, which moved the baseline 0.867 -> 0.778.
     """
-    doc, stats = _pipeline("messy_mart")
+    doc, stats = _pipeline("messy_mart", cassette_miss)
     judge = AnthropicProvider(model="claude-sonnet-5")
     try:
         results = _judge_run(judge, _corrupt(_judge_items(doc, stats), arm))
     except CassetteMiss as e:
-        pytest.skip(str(e))
+        cassette_miss(e)
     ok = sum(1 for v in results if v.get("correct") and v.get("useful"))
     rate = ok / len(results)
     print(f"\n[judge control: {arm}] {ok}/{len(results)} = {rate:.3f}")

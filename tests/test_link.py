@@ -40,7 +40,7 @@ def _gold_fks(gold):
             for c in t.get("columns", []) if c.get("foreign_key")}
 
 
-def _run_link(fixture):
+def _run_link(fixture, cassette_miss):
     os.environ.setdefault("TPCDS_SF", "0.01")
     import importlib
     mod = importlib.import_module(f"generators.{fixture}")
@@ -51,15 +51,15 @@ def _run_link(fixture):
         doc, stats = profile_with_stats(DuckDBSource(con), llm=llm)
         link_source(DuckDBSource(con), doc, stats, llm=llm, use_declared=False)
     except CassetteMiss as e:
-        pytest.skip(f"cassette missing and no API key: {e}")
+        cassette_miss(e)
     finally:
         con.close()
     return doc, mod
 
 
 @pytest.mark.parametrize("fixture", list(FK_FLOORS))
-def test_fk_discovery_meets_floor(fixture):
-    doc, _ = _run_link(fixture)
+def test_fk_discovery_meets_floor(fixture, cassette_miss):
+    doc, _ = _run_link(fixture, cassette_miss)
     audit = doc.pop("_link_audit")
     assert validate_document(doc).ok
     accepted = {tuple(k) for k, _, _ in audit["accepted"]}
@@ -80,10 +80,10 @@ def test_fk_discovery_meets_floor(fixture):
     assert r >= rf, f"FK recall regression: {sorted(truth - accepted)[:5]}"
 
 
-def test_zero_trap_errors_hard_gate():
+def test_zero_trap_errors_hard_gate(cassette_miss):
     """No seeded trap may EVER be auto-included. This is the
     high-confidence-error-rate gate at its required value: zero."""
-    doc, mod = _run_link("collision_heavy")
+    doc, mod = _run_link("collision_heavy", cassette_miss)
     audit = doc.pop("_link_audit")
     accepted = {tuple(k) for k, _, _ in audit["accepted"]}
     trap_hits = [t for t in mod.TRAPS
