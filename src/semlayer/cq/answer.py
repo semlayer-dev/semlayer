@@ -263,9 +263,18 @@ def _table_header(d: dict, dialect: str) -> list[str]:
         scope = ("amount aggregations (SUM/AVG), not counts" if f.get("scope") == "measures"
                  else "all queries")
         reason = f" — {f['reason'][:90]}" if f.get("reason") else ""
-        lines.append(f"  required_filter {_tag(f.get('private'))}"
-                     f"[{f.get('enforcement', 'required')}; {scope}]: "
-                     f"{dialect_text(f['expr'], dialect)}{reason}")
+        expr = dialect_text(f['expr'], dialect)
+        if f.get("enforcement", "required") == "advisory":
+            # Its own word, never `required_filter`: the SYSTEM rule applies every
+            # required_filter unconditionally, and an advisory one presented under
+            # that label was applied in 12 of 14 measured answers. SPEC §2.2 asks
+            # for it to be applied or caveated; a plain question gets the caveat.
+            lines.append(f"  advisory_filter {_tag(f.get('private'))}[{scope}]: {expr}{reason}"
+                         " (not a required_filter: leave it out unless the question asks for"
+                         ' it, and name it as a caveat in "reason")')
+        else:
+            lines.append(f"  required_filter {_tag(f.get('private'))}[required; {scope}]: "
+                         f"{expr}{reason}")
     lines.extend(_access_filter_line(f) for f in d.get("access_filters", []))
     if d.get("grain"):
         lines.append(f"  grain: {d['grain']}")

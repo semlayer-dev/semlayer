@@ -66,10 +66,47 @@ money.
 
 | Fixture | Answerer | `layer` | `layer+accepted` | `layer+overlay` |
 |---|---|---|---|---|
-| messy_mart | claude-haiku-4-5 | not yet measured on release X | not yet measured on release X | not yet measured on release X |
+| messy_mart | claude-haiku-4-5-20251001 | 0/14 (0.0) | 8/14 (0.571) | 1/14 (0.071) |
 
-Numbers go here from the command's output, with the release that produced
+Measured 2026-12-25 on `main` after 61d274f, which reports engine 0.7.0b8
+and is not a release. The answers are recorded, so the command replays them
+without a key. Numbers go here from the command's output, with what produced
 them, whichever way they fall.
+
+## What the first measurement found, and what changed
+
+The first run, on the same questions, scored 0/14, 2/14 and 0/14.
+
+The `layer` arm scoring 0 is the design working: every question needs the
+cancelled-order rule, and that arm does not have it.
+
+`layer+accepted` had the rule and used it: in 12 of its 14 answers the agent
+applied `sts_cd <> 'X'`, and on the fiscal-year questions it put February
+through April in the right year. It still scored 2, because in those same 12
+answers it also applied the analyst's advisory filter,
+`src_sys_id <> 'LEGACY'`, which no expected answer applies. The context was
+printing that filter on a line that began `required_filter [advisory; all
+queries]`, under a prompt whose first rule is to apply every
+`required_filter` even when the question seems to contradict it. The agent
+obeyed the label. Re-scoring the recorded SQL with that one predicate
+removed, and changing nothing else, gave 13 of 14.
+
+So the renderer changed: an advisory filter now gets its own line,
+`advisory_filter [all queries]: ...`, ending with the instruction to leave
+it out unless the question asks for it and to name it as a caveat. Required
+filters render exactly as before, so no other recording moved. The
+re-measured numbers are the table above.
+
+They are not 13 of 14. In 4 of the accepted arm's 14 answers the agent
+applied the advisory filter anyway, with the instruction in front of it;
+in the overlay arm, where there is no required filter beside it to compare
+against, it did so in 8 of 14. Telling a model that a filter is optional
+helps; it does not settle the matter. Of the other accepted-arm failures,
+one (MM-30) applies an accepted proposal that cancelled lines are not
+revenue, which its expected answer does not, so the fixture disagrees with
+itself there and the question should lose its tag or the proposal its
+acceptance; one (MMK-2) read "fiscal Q1" as the calendar quarter despite
+the note, a plain miss of the knowledge.
 
 ## What it does not tell you
 
@@ -82,6 +119,7 @@ them, whichever way they fall.
 - The annotations include an advisory filter that no expected answer applies:
   it leaves out orders migrated from a legacy system. An agent that applies it
   gets a wrong total in both arms that have it. That is a cost of the
-  knowledge, and it is counted.
+  knowledge, and it is counted; the first measurement above shows it was
+  nearly the whole cost, and the second that it has not gone away.
 - `routing_avoid` is barely tested. An agent that reads the monthly summary's
   columns can see for itself that there is no store in it.

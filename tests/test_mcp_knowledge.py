@@ -349,7 +349,7 @@ def test_private_content_is_marked_wherever_it_is_read(layer):
     assert call(srv, "get_metrics")[0]["private"] == {"synonyms": ["topline"]}
     assert call(srv, "semantic_search", query="bookings")[0]["name"] == "orders"
     text = call(srv, "context_for_question", question="bookings topline refund checks")["context"]
-    for line in ("aka: [private] bookings", "required_filter [private] [advisory; all queries]",
+    for line in ("aka: [private] bookings", "advisory_filter [private] [all queries]",
                  "— [private] Our shops.", "sts VARCHAR — [private] Order state.",
                  "[aka sales, turnover, [private] topline]", "ROUTING [private] 'refund checks'"):
         assert line in text, line
