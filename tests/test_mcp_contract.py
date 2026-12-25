@@ -26,7 +26,7 @@ REVIEW_TOOLS = {"review_questions", "review_question", "review_answer",
                 "review_decisions", "save_layer", "export_layer"}
 DOCUMENT_TOOLS = {"semantic_search", "get_domains", "get_tables", "table_detail",
                   "get_metrics", "route_intent", "check_sql", "compile_metric"}
-KNOWLEDGE_TOOLS = {"propose_knowledge", "annotate_from_docs"}
+KNOWLEDGE_TOOLS = {"propose_knowledge", "annotate_from_docs", "promote_knowledge"}
 ALL_TOOLS = SESSION_TOOLS | BUILD_TOOLS | REVIEW_TOOLS | DOCUMENT_TOOLS | KNOWLEDGE_TOOLS
 
 

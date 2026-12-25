@@ -144,6 +144,7 @@ cq_suite:
           WHERE o.sts_cd != 'X'
           GROUP BY 1 ORDER BY 1
       references: [metrics.total_order_revenue, hierarchies.geography, relationships.ord_hdr_to_store_dim]
+      knowledge: [required_filter]
 
     - id: MM-17
       question: "What was total line-item revenue by product department?"
@@ -158,6 +159,7 @@ cq_suite:
           WHERE o.sts_cd != 'X'
           GROUP BY 1 ORDER BY 1
       references: [metrics.line_item_revenue, hierarchies.product_hierarchy, relationships.ord_ln_to_prod_ref]
+      knowledge: [required_filter]
       notes: "Uses ord_ln.line_amt (line grain), not ord_hdr.tot_amt, to avoid fan-out when joining to product."
 
     - id: MM-18
@@ -170,6 +172,7 @@ cq_suite:
           FROM ord_hdr WHERE sts_cd != 'X'
           GROUP BY 1 ORDER BY 1
       references: [metrics.total_order_revenue, hierarchies.order_time]
+      knowledge: [required_filter]
 
     - id: MM-19
       question: "What was total daily sales revenue by calendar month, reading from the daily aggregate table?"
@@ -255,6 +258,7 @@ cq_suite:
           WHERE o.sts_cd != 'X'
       trap: fan_out
       references: [metrics.total_order_revenue, tables.ord_ln, tables.ord_rtn, relationships.ord_rtn_to_ord_ln]
+      knowledge: [required_filter]
       notes: >
         Naively joining ord_hdr -> ord_ln -> ord_rtn and summing ord_hdr.tot_amt repeats each
         order's total once per return row (an order can have multiple returned lines, and a line
@@ -270,6 +274,7 @@ cq_suite:
         duckdb: "SELECT round(sum(amount), 2) FROM ord_hdr_legacy"
       trap: deprecated_table
       references: [tables.ord_hdr, tables.ord_hdr_legacy, repo_knowledge.routing]
+      knowledge: [required_filter]
       notes: >
         ord_hdr_legacy is deprecated: it covers only 2020-2022, uses an incompatible status
         vocabulary (OPEN/CLOSED/CANCELLED, no filter applied), and is a strict subset of history
@@ -285,6 +290,7 @@ cq_suite:
         duckdb: "SELECT round(sum(tot_amt), 2) FROM ord_hdr"
       trap: missing_required_filter
       references: [metrics.total_order_revenue, tables.ord_hdr, aggregate_tables.dly_sls_agg]
+      knowledge: [required_filter]
       notes: >
         Cancelled (sts_cd='X') orders must be excluded to match the business rule encoded by
         dly_sls_agg/mth_cust_agg; summing tot_amt unfiltered inflates revenue by the cancelled total.
@@ -317,6 +323,7 @@ cq_suite:
           WHERE o.sts_cd != 'X'
       trap: fan_out
       references: [metrics.total_order_revenue, tables.ord_ln, relationships.ord_ln_to_ord_hdr]
+      knowledge: [required_filter]
       notes: >
         Orders with multiple line items have o.tot_amt repeated once per matched ord_ln row,
         multiplying revenue by the average line count per order (~3.7x here). The header total
@@ -361,6 +368,7 @@ cq_suite:
           WHERE o.sts_cd != 'X'
           GROUP BY 1, 2 ORDER BY 1, 2
       references: [metrics.line_item_revenue, hierarchies.product_hierarchy, hierarchies.geography]
+      knowledge: [required_filter]
       notes: "Multi-dimension rollup joining fact to two hierarchy dimensions at line grain."
 
     - id: MM-31
@@ -416,6 +424,7 @@ cq_suite:
           WHERE o.sts_cd != 'X'
           GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
       references: [metrics.total_order_revenue, hierarchies.geography]
+      knowledge: [required_filter]
 
     # ------------------------------------------------------------ refusal / clarification
     - id: MM-35

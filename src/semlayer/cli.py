@@ -4,7 +4,7 @@
 Structure: one handler per subcommand, dispatched from `main`. The CLI is the
 error boundary (BETA Q1): `SemlayerError` renders as message + actionable
 hint; raw third-party tracebacks never reach users. Exit codes: 0 success,
-1 domain outcome (invalid doc / drift found), 2 usage or environment error.
+1 domain outcome (invalid doc / drift found / layers differ), 2 usage or environment error.
 """
 
 from __future__ import annotations
@@ -152,6 +152,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_review_parser(sub)
     _add_annotate_parser(sub)
     _add_promote_parser(sub)
+    _add_diff_parsers(sub)
     _add_maintain_parser(sub)
     _add_client_parser(sub)
 
@@ -290,9 +291,35 @@ def _add_promote_parser(sub) -> None:
     p.add_argument("--from", dest="from_", default=None, metavar="ANNOTATIONS",
                    help="The annotations file (default: your own for this layer)")
     p.add_argument("--dry-run", action="store_true", help="Print the report and write nothing")
+    p.add_argument("--diff", action="store_true",
+                   help="Print what changes in the layer, object by object, after the report")
+    p.add_argument("--pr", action="store_true",
+                   help="Commit the result to a branch of its own and open a pull request with "
+                        "gh, leaving your checkout as it is")
     p.add_argument("--by", default=None, metavar="NAME",
                    help="Author to record when the annotations name none (default: git user.name)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
+
+
+def _add_diff_parsers(sub) -> None:
+    p = sub.add_parser("diff", help="What changed between two layers, object by object",
+                       description="Lifecycle changes first, then changes to reviewed and "
+                                   "certified objects, then the rest. Exits 1 when the layers "
+                                   "differ and 0 when they do not.")
+    p.add_argument("a", metavar="A", help="semantic layer YAML path (before)")
+    p.add_argument("b", metavar="B", help="semantic layer YAML path (after)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+
+    p = sub.add_parser("merge", help="Fold an edited copy of a layer back into it",
+                       description="Takes what a person or an agent signed in the copy, and "
+                                   "reports what it left. A file operation: no warehouse, no "
+                                   "model.")
+    p.add_argument("base", metavar="BASE", help="semantic layer YAML path (not changed)")
+    p.add_argument("incoming", metavar="INCOMING", help="the edited copy")
+    p.add_argument("-o", "--out", required=True, help="Where to write the merged layer")
+    p.add_argument("--policy", choices=("edit", "reinfer"), default="edit",
+                   help="What INCOMING is: a copy somebody edited (default), or a fresh "
+                        "inference, merged as `infer --into` does")
 
 
 def _add_annotate_parser(sub) -> None:
@@ -668,25 +695,84 @@ def _annotate_statement(args: argparse.Namespace, target) -> int:
 def _cmd_promote(args: argparse.Namespace) -> int:
     import json
 
-    from semlayer import overlay
+    from semlayer import diff, overlay, promotion
 
     doc = _load_doc(args.doc)
-    path = args.from_ or overlay.default_path(doc["semantic_layer"]["name"])
-    report = overlay.promote(doc, overlay.load(path), args.by or _git_author(args.doc))
-    broken = _new_errors(args.doc, doc) if report.changed else []
-    if broken:
-        raise SpecError(f"nothing written: {args.doc} would no longer validate ({broken[0]})")
-    cells = {"applied": len(report.written), "proposal": len(report.proposals_added),
-             "refused": len(report.skipped) + len(report.base_missing)}
-    _note_annotated(doc, None, {} if args.dry_run else cells, {})
-    if report.changed and not args.dry_run:
-        _save_doc(args.doc, doc)
+    annotations = overlay.load(args.from_ or overlay.default_path(doc["semantic_layer"]["name"]))
+    by = args.by or _git_author(args.doc)
+    done = promotion.run(doc, annotations, by, args.doc)
+    changed = done.report.changed
+    shown = diff.render(done.changes, "before", "after") if args.diff else ""
+    pr = (_plan_pr(args, done, promotion.author_of(annotations, by), shown)
+          if args.pr and changed else None)
+    _note_annotated(doc, None, {} if args.dry_run else done.cells(), {})
+    if not args.json:
+        print(overlay.render_report(done.report))
+        if shown:
+            print(f"\n{shown}")
+    if changed and not args.dry_run:
+        if pr:
+            pr.open(lambda: _save_doc(args.doc, doc))
+        else:
+            _save_doc(args.doc, doc)
     if args.json:
-        print(json.dumps({**report.as_dict(), "dry_run": args.dry_run}, indent=1))
-        return 0
-    print(overlay.render_report(report))
-    if report.changed:
+        out = {**done.as_dict(), "dry_run": args.dry_run}
+        if args.pr:
+            out["pull_request"] = pr.as_dict() if pr else None
+        print(json.dumps(out, indent=1, default=str))
+    elif pr:
+        print(f"\n{pr.render(args.dry_run)}")
+    elif args.pr:
+        print("\nno pull request: there is nothing to put in one")
+    if changed and not args.json and (args.dry_run or not pr):
         print(f"\ndry run: {args.doc} not changed" if args.dry_run else f"\nsaved {args.doc}")
+    return 0
+
+
+def _plan_pr(args: argparse.Namespace, done, author: str | None, shown: str):
+    from semlayer import overlay, pull_request
+
+    r = done.report
+    return pull_request.plan(
+        args.doc, author, overlay.render_report(r),
+        f"{len(r.written)} written, {len(r.proposals_added)} proposed", shown)
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    import json
+
+    from semlayer import diff
+
+    after = _load_doc(args.b)
+    changes = diff.diff_layers(_load_doc(args.a), after)
+    _note_size(after)
+    if args.json:
+        print(json.dumps({"a": args.a, "b": args.b, "differences": len(changes),
+                          "changes": [c.as_dict() for c in changes]}, indent=1, default=str))
+    else:
+        print(diff.render(changes, args.a, args.b))
+    return 1 if changes else 0
+
+
+def _cmd_merge(args: argparse.Namespace) -> int:
+    from semlayer.merge import merge_layer, render_report
+
+    base, incoming = _load_doc(args.base), _load_doc(args.incoming)
+    ours, theirs = base["semantic_layer"], incoming["semantic_layer"]
+    if ours.get("members") or theirs.get("members"):
+        raise SpecError("cannot merge a hub: its tables belong to its member files",
+                        hint="merge the member's own file")
+    if args.policy == "edit" and ours.get("name") != theirs.get("name"):
+        raise SpecError(f"{args.incoming} is not a copy of {args.base}: it is named "
+                        f"'{theirs.get('name')}', not '{ours.get('name')}'")
+    report = merge_layer(base, incoming, policy=args.policy)
+    broken = _new_errors(args.base, base)
+    if broken:
+        raise SpecError(f"nothing written: the merged layer would not validate ({broken[0]})")
+    _save_doc(args.out, base)
+    _note_size(base)
+    print(render_report(report))
+    print(f"\nwrote {args.out}")
     return 0
 
 
@@ -695,6 +781,11 @@ def _note_annotated(doc: dict, llm, cells: dict[str, int], kinds: dict[str, int]
     from semlayer import telemetry
 
     telemetry.count_statements(cells, kinds)
+    _note_size(doc, llm)
+
+
+def _note_size(doc: dict, llm=None) -> None:
+    """How big the layer is, bucketed on the way out, and the provider class."""
     tables = doc["semantic_layer"].get("tables") or []
     _note_run({"counts": {"tables": len(tables),
                           "columns": sum(len(t["columns"]) for t in tables)}}, doc, llm)
@@ -1603,6 +1694,8 @@ _HANDLERS = {
     "review": _cmd_review,
     "annotate": _cmd_annotate,
     "promote": _cmd_promote,
+    "diff": _cmd_diff,
+    "merge": _cmd_merge,
     "probe": _cmd_probe,
     "drift": _cmd_drift,
     "lint": _cmd_lint,

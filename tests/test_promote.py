@@ -204,4 +204,4 @@ def test_cli_json_and_the_default_file(files, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["changed"] and out["dry_run"] and set(out) == {
         "changed", "dry_run", "written", "proposals_added", "proposals_known", "already",
-        "base_missing", "skipped"}
+        "base_missing", "skipped", "changes"}

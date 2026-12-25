@@ -1030,8 +1030,8 @@ def _register_review_tools(srv, session: Session) -> None:
 def _register_knowledge_tools(srv, session: Session, person: str | None) -> None:
     """Recording what the user knows that the layer does not.
 
-    Both run off the event loop: reading documents with a model takes
-    minutes, and a statement waits for that to finish with the file.
+    They run off the event loop: reading documents with a model takes
+    minutes, and the others wait for that to finish with the file.
     """
     from anyio import to_thread
 
@@ -1133,6 +1133,34 @@ def _register_knowledge_tools(srv, session: Session, person: str | None) -> None
         speaker = who()
         out = await to_thread.run_sync(
             lambda: agent_knowledge.documents(session, paths, no_llm, confirmed, speaker))
+        return json.dumps(out, default=str)
+
+    @srv.tool(annotations=_hints(read_only=False, destructive=True))
+    async def promote_knowledge(
+        layer_path: Annotated[str, Field(description=(
+            "The shared layer file to write to. Leave it empty for the one "
+            "this session loaded."))] = "",
+        dry_run: Annotated[bool, Field(description=(
+            "True to report what would be written and write nothing."))] = False,
+    ) -> str:
+        """Write the user's own notes into the shared layer file.
+
+        Call it only when the user asks to share their notes or hand them to
+        the team, and with `dry_run` first unless they have already seen what
+        it would write. This changes the file everybody reads: notes, names
+        and advisory filters take effect for all of them, signed by whoever
+        recorded them. Proposals are copied in still pending and applied to
+        nothing.
+
+        The result lists what was `written`, `proposals_added`, what was
+        `skipped` and why, and the `changes` to the layer, object by object.
+        The user's own file is kept as it is, and running this again adds
+        only what is new. Refused on a set: promote into the member file that
+        holds the table. Follow `next`.
+        """
+        speaker = who()
+        out = await to_thread.run_sync(
+            lambda: agent_knowledge.promote(session, layer_path, dry_run, speaker))
         return json.dumps(out, default=str)
 
 

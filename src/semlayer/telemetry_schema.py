@@ -32,7 +32,8 @@ _COLUMN_BUCKETS = [(10000, "10000_plus"), (2001, "2001_10000"), (501, "501_2000"
 _SCHEMA_BUCKETS = [(6, "6_plus"), (2, "2_5"), (1, "1")]
 
 EVENTS = {"cli", "infer", "probe", "drift", "validate", "export", "mcp",
-          "init", "review", "lint", "telemetry", "annotate", "promote"}
+          "init", "review", "lint", "telemetry", "annotate", "promote",
+          "diff", "merge", "maintain"}
 CONNECTORS = {"snowflake", "bigquery", "postgres", "duckdb", "none"}
 OUTCOMES = {"ok", "error", "interrupted"}
 ERROR_CLASSES = {"connection", "auth", "permission", "llm", "timeout",
@@ -72,7 +73,7 @@ TOOLS = {"semantic_search", "get_domains", "get_tables", "table_detail",
          "review_decisions", "save_layer", "export_layer",
          # Knowledge the layer did not have, from the person in the chat or
          # from their documents.
-         "propose_knowledge", "annotate_from_docs",
+         "propose_knowledge", "annotate_from_docs", "promote_knowledge",
          # Not a tool: the `setup` PROMPT, noted here because the field is
          # "which of our surfaces did this session use" and a prompt nobody
          # invokes is a prompt to delete. Without it we cannot tell whether

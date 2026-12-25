@@ -359,9 +359,15 @@ def _metric_names(m: dict) -> str:
 
 def _routing_line(r: dict) -> str:
     """One ROUTING line: `use` is an instruction, an offered summary is not (SPEC 2.7)."""
-    line = f"ROUTING {_tag(r.get('private'))}'{r['intent']}': use {', '.join(r.get('use', []))}"
+    line = f"ROUTING {_tag(r.get('private'))}'{r['intent']}':"
+    # A route may say only what to avoid (an authored `routing_avoid`); "use ;"
+    # would read as an empty instruction. Routes with a `use` list render as
+    # they always have, so recorded contexts are unchanged.
+    if r.get("use"):
+        line += f" use {', '.join(r['use'])}"
     if r.get("avoid"):
-        line += "; avoid " + ", ".join(a["table"] for a in r["avoid"])
+        sep = "; " if r.get("use") else " "
+        line += sep + "avoid " + ", ".join(a["table"] for a in r["avoid"])
     if r.get("aggregates"):
         line += ("; summaries not auto-routed (SPEC 2.7), only if the grain covers "
                  "the question: " + "; ".join(

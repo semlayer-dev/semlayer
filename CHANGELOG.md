@@ -64,6 +64,31 @@ and by kind, never their content. ([docs/telemetry.md](docs/telemetry.md))
 person, an agent or a document wrote with a freshly inferred one, on tables
 nobody has reviewed too.
 
+`promote --diff` prints what a promotion changes, object by object. `promote
+--pr` puts it on a branch of its own, with one commit that holds the layer file
+only, and opens the pull request with `gh`; without `gh` it prints the commands.
+It refuses when the layer file has uncommitted changes, or when your branch has
+commits the remote does not. Your checkout is left as it was. Over MCP,
+`promote_knowledge` promotes your notes into the shared file when you ask, with
+`dry_run` to see it first. The `--json` report gains `changes`.
+([docs/promote.md](docs/promote.md#as-a-pull-request))
+
+### Reading a change to a layer by object: `diff`, and `merge` for an edited copy
+
+A text diff of a layer does not say that a table lost its certification.
+`semlayer diff A.yaml B.yaml` matches the objects of the two files by name and
+lists what changed on each: lifecycle first, then anything on a reviewed or
+certified object, then the rest. Order in the file is ignored. It exits 1 when
+there are differences, as `git diff --exit-code` does, and takes `--json`.
+
+`semlayer merge LAYER COPY -o OUT` folds back a copy somebody edited. What a
+person or an agent signed in the copy is taken, whatever the lifecycle in the
+layer; what differs without a signature is left and listed, because it may only
+be old. Nothing missing from the copy is orphaned and no lifecycle moves down.
+In the library this is `merge_layer(..., policy="edit")`; the default,
+`reinfer`, is what `infer --into` has always done and has not changed.
+([docs/diff.md](docs/diff.md))
+
 ### Knowledge after inference: `annotate`, and words at the point of review
 
 A layer exists on Monday; the finance handbook arrives on Tuesday. Until now
