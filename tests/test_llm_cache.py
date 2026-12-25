@@ -137,12 +137,13 @@ def test_the_agent_pipeline_example_points_its_cli_subprocess_at_the_cassettes()
     assert 'SEMLAYER_LLM_CACHE": str(ROOT / "cassettes")' in src
 
 
-def test_both_cli_entry_points_opt_out_of_the_repo_cache():
+def test_every_cli_entry_point_opts_out_of_the_repo_cache():
     """A new `AnthropicProvider()` in the CLI would reintroduce the git trap,
     and no runtime test would notice: the repo cache works, that is the bug."""
     src = (REPO / "src" / "semlayer" / "cli.py").read_text()
-    assert src.count("AnthropicProvider(") == 2, "a construction site moved; check both"
+    # infer, annotate, maintain: three verbs construct a provider.
+    assert src.count("AnthropicProvider(") == 3, "a construction site moved; check all three"
     # Per argument rather than per exact line, because the call now spans two
     # lines and matching its formatting made the test about whitespace.
     for arg in ("repo_cache=False", "cache=not args.no_llm_cache", "model=args.model"):
-        assert src.count(arg) == 2, f"a CLI construction site is missing {arg}"
+        assert src.count(arg) == 3, f"a CLI construction site is missing {arg}"

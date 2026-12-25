@@ -77,7 +77,7 @@ def _members(tmp_path: Path) -> Path:
     finally:
         con.close()
     hub = {"semantic_layer": {
-        "spec_version": "0.6.0", "name": "acme",
+        "spec_version": "0.7.0", "name": "acme",
         "members": [{"name": n, "path": f"{n}.yaml"} for n in ("finance", "sales", "platform")],
         "relationships": [
             {"name": "orders_cc", "from": {"table": "sales/fct_orders", "columns": ["cost_center_id"]},

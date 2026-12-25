@@ -23,6 +23,8 @@ Machine-readable structure is defined by [`semantic-layer.schema.json`](semantic
 
 Thresholds are the published defaults; a document MAY NOT override them (engine configuration may, out of band).
 
+A proposal (§2.14) does not change the lifecycle of the object it targets: a `certified` table with a pending proposal is still `certified`.
+
 ### 2.2 Filter composition
 
 The effective WHERE clause for any query over a table is the **union (AND)** of:
@@ -104,6 +106,43 @@ A document's `tables` list is not a claim that nothing else exists. Where the pr
 
 A table may carry `modeling: inventory_only`. It is in `tables` so that it can be found, and it carries its shape -- name, columns and their SQL types, and a `tier` with confidence and provenance saying why the producer set it aside (a raw landing zone, a change feed, a date shard, a backup, a scratch copy). Nothing else about it was inferred: no relationships point to or from it, no descriptions, metrics or aggregate claims were made over it, and it generated no review items. A consumer MUST NOT route a query to an inventory-only table, MUST NOT compile a metric over it, and MUST NOT report it as absent; asked about it, the consumer SHOULD say what it is and which modelled table holds the same data when the document names one. Absent `modeling` means `full`. A reviewer who disagrees with the tier changes it; on the next run the table is modelled in full.
 
+### 2.14 Proposals
+
+A document MAY carry `proposals[]`: pending changes to named fields, authored by a person or an agent and not yet ruled on. A proposal is not part of the model. A consumer MUST NOT apply a `pending` proposal when answering; it SHOULD surface a pending proposal that touches an object it answered from as a caveat naming the proposal's kind and target. `accepted` and `rejected` proposals are a record; the accepted value lives on the object with `provenance.field`. A document without `proposals` makes no claim.
+
+`target` is a `table`, a `table.column`, or `metrics/<name>`, and MUST resolve within the document, except that a `metric` proposal names a metric that does not exist yet. `value` MUST have the shape its `kind` gives it:
+
+| kind | target | `value` |
+|---|---|---|
+| `required_filter` | table | `expr`, `enforcement`, optional `scope`, `reason`: a `required_filters[]` entry |
+| `deprecation` | table, column or metric | `replacement`, optional `reason` |
+| `foreign_key` | column | `references` (a `table.column` that resolves), optional `relationship` |
+| `column_type` | column | `semantic_type` and `entity_role` |
+| `table_type` | table | `table_type` |
+| `metric` | `metrics/<name>` | a complete `metrics[]` entry whose `name` is `<name>` |
+| `description` | table, column or metric | `text` |
+| `routing_avoid` | table | `intent`, `table` (the target), `reason` |
+| `enum_decode` | column | `value`, `meaning`, optional `decode_source` |
+
+`id` MUST be `p-` followed by the first eight hex digits of the SHA-1 of `kind|target|value`, with `value` serialised as JSON: keys sorted, `, ` and `: ` as separators, non-ASCII characters escaped as `\uXXXX`. It hashes the claim and not its author or date, so a claim that was already rejected is recognised when it is made again. Ids MUST be unique within a document.
+
+### 2.15 Annotations documents
+
+An annotations document (top-level key `semantic_annotations`, schema [`semantic-annotations.schema.json`](semantic-annotations.schema.json)) holds one reader's private additions to a layer. It names its base by `name`, and by `warehouse` when two layers share a name, and may only add the following:
+
+- **Usage notes** on a table.
+- **Synonyms** on a table, column or metric.
+- **A description** of a table or column, honoured only while the base has none.
+- **`ai_context`** on a table, column or metric, appended after the base's own.
+- **Routing**: tables to `use` for an intent. A base `avoid` on the same table still wins.
+- **Advisory filters** on a table, applied or caveated as §2.2 requires.
+- **Common queries** on a table, always read as `verified: false` and `source: human` (§2.9).
+- **`hidden`** on a table, which leaves it out of listings and search for this reader; it is not a deprecation, and the table still answers when named.
+
+The schema has no field for anything else. A claim that would change a number, or contradict the base, is written in the document's own `proposals[]`.
+
+A consumer that composes one over its base MUST read the base first, MUST NOT let the annotations document override any value the base states, MUST mark every composed element as private in its outputs, and MUST treat `proposals` in it exactly as §2.14. Over a hub, references are qualified as in §4 (`member/table`). A reference the base does not have is reported and skipped, not rejected: the base may have moved on since the row was written.
+
 ## 3. Producer rules (normative)
 
 1. Metrics MUST reference only modeled objects (measures, declared dimensions/levels) — never raw SQL against unmodeled columns.
@@ -115,7 +154,8 @@ A table may carry `modeling: inventory_only`. It is in `tables` so that it can b
 7. A producer that sets a table aside as `inventory_only` MUST still list it with its columns and a `tier` carrying the reason, and MUST err towards modelling: a table whose name declares no tier is modelled in full.
 8. `name` is the document's identity when documents are combined, and `warehouse` says which warehouse the document describes. A producer scoping a run to one schema SHOULD name the document after that schema. Table names within a document MUST be unique; when two schemas in one run hold the same bare table name, the producer qualifies both as `<schema>__<table>` and leaves every other name bare. `warehouse` SHOULD be a credential-free, portable identifier (the same string on every machine pointing at the same warehouse: `duckdb:<file basename>`, `postgres:<host>:<port>/<database>`, `snowflake:<database>`, `bigquery:<project>`). A consumer holding several documents compares `warehouse` values to decide whether two tables can meet in one SQL statement; it MUST NOT emit a single statement joining tables from documents whose `warehouse` differs unless the user has declared an engine that federates them.
 
-9. A verdict written by a review tool MUST be recorded as a provenance entry on the object it judged, with signal `human` for a person and `agent` for an automated reviewer (never one for the other), and SHOULD carry `date` and, when known, `by`. A note left on a question without a verdict goes in `review_notes` with the same fields. Its `detail` SHOULD read `accepted: <the claim in words>`, `rejected: <the claim in words>[; <what changed>]` or `set: <the claim as it stood> -> <the claim now>` (a reviewer replacing the claim with a value from the spec vocabulary, after which the object carries no `confidence`), in words a reader needs no spec to decode, so that the document itself answers "what did we decide" (`semlayer review --decisions`). A rejected claim's detail names the claim as it stood, since the claim itself is reset.
+9. A verdict written by a review tool MUST be recorded as a provenance entry on the object it judged, with signal `human` for a person and `agent` for an automated reviewer (never one for the other), and SHOULD carry `date` and, when known, `by`. A note left on a question without a verdict goes in `review_notes` with the same fields, and with `surfaced: true` when its text was also written to the object's `ai_context`. The entry's `detail` SHOULD read `accepted: <the claim in words>`, `rejected: <the claim in words>[; <what changed>]` or `set: <the claim as it stood> -> <the claim now>` (a reviewer replacing the claim with a value from the spec vocabulary, after which the object carries no `confidence`), in words a reader needs no spec to decode, so that the document itself answers "what did we decide" (`semlayer review --decisions`). A rejected claim's detail names the claim as it stood, since the claim itself is reset.
+10. A provenance entry MAY carry `field`, naming the one field of the object it authored or confirmed (`description`, `synonyms`, `required_filters`). An entry without `field` speaks for the object as a whole. Accepting a proposal MUST write its value to the target with such an entry, and a re-inferring producer SHOULD keep a field authored by `human`, `agent` or `docs` over its own fresh inference of it.
 
 ## 4. References
 

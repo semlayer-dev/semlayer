@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semlayer.dev/spec/0.7/semantic-annotations.schema.json",
+  "title": "Semantic Annotations",
+  "description": "Private additions to a semantic layer document, kept in a file of their own that names its base. Every field here fills a gap or appends; an assertion that would change a number has no field and is written as a proposal instead. See SPEC.md 2.15.",
+  "type": "object",
+  "required": ["semantic_annotations"],
+  "additionalProperties": false,
+  "properties": {
+    "semantic_annotations": {
+      "type": "object",
+      "required": ["spec_version", "base"],
+      "additionalProperties": false,
+      "properties": {
+        "spec_version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "description": "Version of this spec the document conforms to (semver)."
+        },
+        "base": {
+          "type": "object",
+          "description": "The layer these annotations are about, by identity and never by path.",
+          "required": ["name"],
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string", "minLength": 1, "description": "Must equal the base document's `name`."},
+            "warehouse": {"type": "string", "minLength": 1, "description": "When present, must equal the base document's `warehouse`; tells apart two layers that share a name."}
+          }
+        },
+        "author": {
+          "type": "object",
+          "required": ["by", "signal"],
+          "additionalProperties": false,
+          "properties": {
+            "by": {"type": "string"},
+            "signal": {"enum": ["human", "agent"]}
+          }
+        },
+        "tables": {"type": "array", "items": {"$ref": "#/$defs/table_annotation"}},
+        "metrics": {"type": "array", "items": {"$ref": "#/$defs/metric_annotation"}},
+        "routing": {"type": "array", "items": {"$ref": "#/$defs/routing_annotation"}},
+        "proposals": {
+          "type": "array",
+          "description": "Claims that travel to the base's reviewers. Never applied, not even to the author's own view (SPEC.md 2.14).",
+          "items": {"$ref": "#/$defs/proposal"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "table_annotation": {
+      "type": "object",
+      "required": ["ref"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"type": "string", "minLength": 1, "description": "A table in the base; `member/table` when the base is a hub."},
+        "description": {"type": "string", "description": "Honoured only while the base has none."},
+        "ai_context": {"type": "string", "description": "Appended after the base's own."},
+        "synonyms": {"type": "array", "items": {"type": "string"}},
+        "usage_notes": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 220}},
+        "hidden": {"type": "boolean", "description": "Leave this table out of listings and search for this reader. Not a deprecation."},
+        "advisory_filters": {
+          "type": "array",
+          "description": "Filters to apply or caveat. Advisory by construction: there is no field to say otherwise.",
+          "items": {
+            "type": "object",
+            "required": ["expr"],
+            "additionalProperties": false,
+            "properties": {
+              "expr": {"$ref": "#/$defs/dialect_sql"},
+              "reason": {"type": "string"}
+            }
+          }
+        },
+        "common_queries": {
+          "type": "array",
+          "description": "Read by consumers as `verified: false`, `source: human`.",
+          "items": {
+            "type": "object",
+            "required": ["question", "sql"],
+            "additionalProperties": false,
+            "properties": {
+              "question": {"type": "string"},
+              "sql": {"$ref": "#/$defs/dialect_sql"}
+            }
+          }
+        },
+        "columns": {"type": "array", "items": {"$ref": "#/$defs/column_annotation"}}
+      }
+    },
+    "column_annotation": {
+      "type": "object",
+      "required": ["ref"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"type": "string", "minLength": 1, "description": "A column of the enclosing table, by its bare name."},
+        "description": {"type": "string", "description": "Honoured only while the base has none."},
+        "ai_context": {"type": "string", "description": "Appended after the base's own."},
+        "synonyms": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "metric_annotation": {
+      "type": "object",
+      "required": ["ref"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"type": "string", "minLength": 1, "description": "A metric in the base, by name."},
+        "synonyms": {"type": "array", "items": {"type": "string"}},
+        "ai_context": {"type": "string", "description": "Appended after the base's own."}
+      }
+    },
+    "routing_annotation": {
+      "type": "object",
+      "required": ["intent", "use"],
+      "additionalProperties": false,
+      "properties": {
+        "intent": {"type": "string"},
+        "use": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+      }
+    },
+    "proposal": {
+      "type": "object",
+      "description": "A pending change to one field of one object, not yet ruled on. Never part of the model: consumers MUST NOT apply it (SPEC.md 2.14).",
+      "required": ["id", "kind", "target", "value", "by", "signal", "date", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^p-[0-9a-f]{8}$",
+          "description": "Derived from kind, target and value (SPEC.md 2.14), so the same claim made twice carries the same id."
+        },
+        "kind": {
+          "enum": ["required_filter", "deprecation", "foreign_key", "column_type", "table_type", "metric", "description", "routing_avoid", "enum_decode"]
+        },
+        "target": {"type": "string", "description": "table, table.column, or metrics/<name>"},
+        "value": {"type": "object", "description": "Kind-specific. Its shape per kind is listed in SPEC.md 2.14 and checked by the validator after this schema."},
+        "reason": {"type": "string"},
+        "evidence": {"type": "array", "items": {"type": "string"}},
+        "by": {"type": "string"},
+        "signal": {"enum": ["human", "agent"]},
+        "date": {"type": "string", "format": "date"},
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["check", "result"],
+            "additionalProperties": false,
+            "properties": {
+              "check": {"type": "string"},
+              "result": {"enum": ["ok", "failed", "measured"]},
+              "detail": {"type": "string"}
+            }
+          }
+        },
+        "status": {"enum": ["pending", "accepted", "rejected"]},
+        "decided_by": {"type": ["string", "null"]},
+        "decided": {"type": ["string", "null"], "format": "date"},
+        "note": {"type": "string"}
+      }
+    },
+    "dialect_sql": {
+      "description": "SQL expression, either a single default-dialect string or a per-dialect map. Applies to EVERY SQL-bearing field.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "ansi",
+              "snowflake",
+              "bigquery",
+              "databricks",
+              "postgres",
+              "duckdb"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      ]
+    }
+  }
+}

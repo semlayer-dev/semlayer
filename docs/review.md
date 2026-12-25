@@ -162,7 +162,47 @@ A column set to a measure role gains the default aggregations; one set away
 from it loses them; a `pii_*` type sets the `pii` flag. `--decisions` counts
 `set` verdicts separately. There is no free-text path on purpose: a value in
 a semantic layer has to be something compile, lint and the MCP tools can act
-on, and only the vocabulary is. Descriptions and remarks go in `--note`.
+on, and only the vocabulary is. What does not fit the vocabulary goes in `--say`.
+
+## Saying what you know: `--say`
+
+You are asked whether 19 columns hold display names. They do, but that is not
+the useful part: the tables are the Salesforce mirror, and the names go stale.
+
+```bash
+semlayer review layer.yaml --answer "q-4bb1485d=accept" \
+  --say "q-4bb1485d=these are the Salesforce mirror; the names are stale, ask Dana"
+```
+
+The sentence is written as you typed it to the `ai_context` of every table the
+question covers, once per table however many of its columns were in the
+question. An agent reads it whenever the table comes up:
+
+```yaml
+- name: dim_account
+  ai_context: '[holds the display name of the row; grouped by (type name)] these are
+    the Salesforce mirror; the names are stale, ask Dana'
+```
+
+The brackets hold the question's claim, cut to 80 characters, so a reader knows
+what the sentence was about. Nothing turns it into fields. If you want a rule
+applied or a table deprecated, `semlayer annotate` has a statement for that.
+
+`--say` alone leaves the question open. With `--answer`, the verdict decides it
+and the sentence is kept as well; objects you `--exclude` get neither. Saying
+the same thing twice writes it once. `--decisions` prints it under the verdict:
+
+```
+2026-12-24  ana
+  accepted  dim_account.account_name     holds the display name of the row; grouped by (type name)
+  said: these are the Salesforce mirror; the names are stale, ask Dana
+```
+
+| | `--note` | `--say` |
+|---|---|---|
+| who it is for | the next reviewer | anyone asking about the table |
+| written to | `review_notes` | `review_notes`, and each table's `ai_context` |
+| decides the question | no | no |
 
 ## Hubs: one answer across the members
 
@@ -185,7 +225,8 @@ the member files a verdict reached and prints each one, so you need write
 access to those files, and the result is the same as if each team had
 answered in its own file: each object carries its own dated, authored
 provenance line, and `--decisions --members` reads them all back with the
-member in every address. On the 5,000-table estate the listing takes 15
+member in every address. `--say` works the same way: the sentence goes into the
+member files that hold the tables. On the 5,000-table estate the listing takes 15
 seconds and one accept reached 753 columns in 41 files.
 
 ## Everything in one place
@@ -195,6 +236,7 @@ seconds and one accept reached 753 columns in 41 files.
 | see the queue | `review --list`, `--question N` | `review --list --json` |
 | decide | interactive, or `--answer K=accept --exclude K=obj` | `--answer ... --agent --by NAME` |
 | say what is true | `t`, or `--answer K=set:<value>` | same, within the autonomy policy |
+| add what you know | `--say "K=text"`, with or without a verdict | `--say "K=text" --agent --by NAME` |
 | cannot decide | skip, or `--note` | `--note "K=why" --agent --by NAME` |
 | read the record | `review --decisions` | `review --decisions --json` |
 | one item at a time | `review --flat` | |

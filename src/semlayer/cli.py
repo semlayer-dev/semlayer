@@ -148,6 +148,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Where to write it (default: messy_mart.duckdb here)")
 
     _add_review_parser(sub)
+    _add_annotate_parser(sub)
     _add_maintain_parser(sub)
     _add_client_parser(sub)
 
@@ -263,6 +264,80 @@ def _add_client_parser(sub) -> None:
     ad.add_argument("--dry-run", action="store_true",
                     help="Print what would change and write nothing")
     ad.add_argument("--json", action="store_true", help="machine-readable")
+
+
+def _add_annotate_parser(sub) -> None:
+    """`semlayer annotate`: documents with `--context`, or one statement by kind.
+
+    The shared flags are repeated on each kind with their default suppressed.
+    Without that a kind's own `--by` default would overwrite one given before
+    the kind, and with it either order works.
+    """
+    p = sub.add_parser(
+        "annotate",
+        help="Add what you know to a layer you already have: documents, or one statement",
+        description="Read documents into an existing layer (--context), or write one statement "
+                    "into it (a kind and its arguments). Needs no warehouse.")
+    p.add_argument("doc", help="semantic layer YAML path (changed in place)")
+    p.add_argument("--context", action="extend", nargs="+", metavar="PATH",
+                   help="Files, dirs, or globs of .md/.txt/.rst/.html prose or .csv/.tsv data "
+                        "dictionaries, as on infer. Doc text IS sent to the LLM unless "
+                        "--no-llm; don't pass secrets.")
+    p.add_argument("--no-llm", action="store_true",
+                   help="Dictionary rows, and the decodes and ratios a pattern can prove")
+    p.add_argument("--no-llm-cache", action="store_true",
+                   help="Do not cache model responses on disk (same meaning as on infer)")
+    p.add_argument("--model", metavar="ID", default=None, help="Model id, as on infer")
+    p.add_argument("--by", default=None, metavar="NAME",
+                   help="Who is saying this (statements default to git user.name)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--by", default=argparse.SUPPRESS, metavar="NAME")
+    shared.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    kinds = p.add_subparsers(dest="kind", required=False, metavar="KIND",
+                             title="statements (instead of --context)")
+
+    def kind(name: str, text: str) -> argparse.ArgumentParser:
+        return kinds.add_parser(name, help=text, description=text, parents=[shared])
+
+    k = kind("note", "A usage note on a table")
+    k.add_argument("table")
+    k.add_argument("text")
+    k = kind("describe", "The description of a table or column")
+    k.add_argument("target", metavar="TABLE[.COL]")
+    k.add_argument("text")
+    k = kind("synonym", "Other names for a table, column or metric")
+    k.add_argument("target", metavar="TABLE[.COL]|metrics/NAME")
+    k.add_argument("aliases", metavar="ALIAS[,ALIAS]")
+    k = kind("filter", "A condition queries over a table must apply")
+    k.add_argument("table")
+    k.add_argument("--expr", required=True, metavar="SQL",
+                   help="one true/false condition over the table's own columns")
+    g = k.add_mutually_exclusive_group()
+    g.add_argument("--required", action="store_true", help="consumers must apply it")
+    g.add_argument("--advisory", action="store_true",
+                   help="consumers apply it or say they did not (the default)")
+    k.add_argument("--reason", required=True)
+    k = kind("deprecate", "Take a table or column out of use")
+    k.add_argument("target", metavar="TABLE[.COL]")
+    k.add_argument("--replacement", required=True, metavar="REF",
+                   help="TABLE, TABLE.COL or a metric name")
+    k.add_argument("--reason", required=True)
+    k = kind("route", "Which tables answer an intent, and which do not")
+    k.add_argument("--intent", required=True)
+    k.add_argument("--use", action="extend", nargs="+", default=[], metavar="TABLE")
+    k.add_argument("--avoid", action="extend", nargs="+", default=[], metavar='TABLE:"reason"')
+    k = kind("fk", "A foreign key, and the join it implies")
+    k.add_argument("target", metavar="TABLE.COL")
+    k.add_argument("--references", required=True, metavar="TABLE.COL")
+    k = kind("type", "A column's semantic type and role")
+    k.add_argument("target", metavar="TABLE.COL")
+    k.add_argument("value", metavar="SEMANTIC_TYPE/ENTITY_ROLE")
+    k = kind("query", "A question and the SQL that answers it")
+    k.add_argument("table")
+    k.add_argument("--question", required=True)
+    k.add_argument("--sql", required=True, metavar="FILE")
 
 
 def _add_maintain_parser(sub) -> None:
@@ -397,6 +472,119 @@ def _cmd_client(args: argparse.Namespace) -> int:
     return 0
 
 
+def _new_errors(path: str, doc: dict) -> list[str]:
+    """Validation errors `doc` has that the file it was read from does not."""
+    from semlayer.validate import validate_document
+
+    errors = validate_document(doc).errors
+    if not errors:
+        return []
+    before = set(validate_document(_load_doc(path)).errors)
+    return [e for e in errors if e not in before]
+
+
+def _cmd_annotate(args: argparse.Namespace) -> int:
+    if args.kind and args.context:
+        raise SpecError("give either --context or one statement, not both")
+    if not args.kind and not args.context:
+        raise SpecError("nothing to write: pass --context PATH, or a statement such as "
+                        'note TABLE "text"', hint="semlayer annotate --help lists the kinds")
+    doc = _load_doc(args.doc)
+    if doc["semantic_layer"].get("members"):
+        # the loaded document holds every member's tables; saving it here
+        # would turn the hub file into a copy of all of them
+        raise SpecError(f"{args.doc} is a hub: annotate the member file that holds the table")
+    return _annotate_statement(args, doc) if args.kind else _annotate_context(args, doc)
+
+
+def _annotate_context(args: argparse.Namespace, doc: dict) -> int:
+    import json
+
+    from semlayer.annotate import annotate, render
+    from semlayer.context import load_context
+
+    bundle = load_context(args.context)
+    llm = None
+    if not args.no_llm:
+        from semlayer.llm.provider import AnthropicProvider
+
+        llm = AnthropicProvider(model=args.model, cache=not args.no_llm_cache,
+                                repo_cache=False)
+    report = annotate(doc, bundle, llm, args.by)
+    _note_annotated(doc, llm)
+    broken = _new_errors(args.doc, doc) if report.written else []
+    if broken:
+        raise SpecError(f"nothing written: {args.doc} would no longer validate "
+                        f"({broken[0]})")
+    if report.written:
+        _save_doc(args.doc, doc)
+    if args.json:
+        print(json.dumps(report.as_dict(), indent=1))
+    else:
+        print(render(report, llm is not None))
+        if report.written:
+            print(f"saved {args.doc}" + (f" ({llm.spend_summary})" if llm else ""))
+    return 1 if report.failed and not report.written else 0
+
+
+def _statement(args: argparse.Namespace, doc: dict, by: str | None) -> dict:
+    """Run the one statement the command line names."""
+    from semlayer import knowledge as k
+
+    def query() -> dict:
+        try:
+            sql = Path(args.sql).read_text()
+        except OSError as e:
+            raise SpecError(f"cannot read the SQL file: {args.sql}") from e
+        return k.query(doc, args.table, args.question, sql, by)
+
+    def route() -> dict:
+        avoid = [(t, why) for t, _, why in (a.partition(":") for a in args.avoid)]
+        return k.route(doc, args.intent, args.use, avoid, by)
+
+    return {
+        "note": lambda: k.note(doc, args.table, args.text, by),
+        "describe": lambda: k.describe(doc, args.target, args.text, by),
+        "synonym": lambda: k.synonym(doc, args.target, args.aliases, by),
+        "filter": lambda: k.filter_rule(doc, args.table, args.expr, args.reason,
+                                        required=args.required, by=by),
+        "deprecate": lambda: k.deprecate(doc, args.target, args.replacement, args.reason, by),
+        "route": route,
+        "fk": lambda: k.fk(doc, args.target, args.references, by),
+        "type": lambda: k.set_type(doc, args.target, args.value, by),
+        "query": query,
+    }[args.kind]()
+
+
+def _annotate_statement(args: argparse.Namespace, doc: dict) -> int:
+    import json
+
+    from semlayer.knowledge import refused
+
+    result = _statement(args, doc, args.by or _git_author(args.doc))
+    _note_annotated(doc, None)
+    if result["written"]:
+        broken = _new_errors(args.doc, doc)
+        if broken:
+            result = refused(args.kind, result["where"],
+                             f"the document would no longer validate: {broken[0]}")
+        else:
+            _save_doc(args.doc, doc)
+    if args.json:
+        print(json.dumps(result, indent=1))
+    else:
+        why = f" ({result['reason']})" if result["reason"] else ""
+        print(f"{result['cell']}: {args.kind} on {result['where']}{why}")
+    return 1 if result["cell"] == "refused" else 0
+
+
+def _note_annotated(doc: dict, llm) -> None:
+    """Size of the layer and the provider class: counts, bucketed on the way out."""
+    tables = doc["semantic_layer"].get("tables") or []
+    _note_run({"counts": {"tables": len(tables),
+                          "columns": sum(len(t["columns"]) for t in tables)}}, doc, llm)
+
+
 def _add_review_parser(sub) -> None:
     p = sub.add_parser("review", help="Review inferred claims as grouped questions")
     p.add_argument("doc", help="semantic layer YAML path")
@@ -416,6 +604,9 @@ def _add_review_parser(sub) -> None:
                    help="With --answer: objects to leave out of a question's verdict")
     p.add_argument("--note", metavar="N=text", action="append", default=None,
                    help="Leave a note on a question without deciding it (repeatable)")
+    p.add_argument("--say", metavar="N=text", action="append", default=None,
+                   help="Write a sentence, as you typed it, onto every table a question covers, "
+                        "where agents read it (repeatable; alone it leaves the question open)")
     p.add_argument("--decisions", action="store_true",
                    help="List the verdicts already recorded in the document, newest first")
     p.add_argument("--by", default=None,
@@ -631,12 +822,13 @@ def _print_decisions(doc: dict, undecided: int, is_hub: bool, as_json: bool,
     import json
     from dataclasses import asdict
 
-    from semlayer.review import decisions, decisions_across
+    from semlayer.review import decisions, decisions_across, undecided_says
 
-    rows = decisions_across(doc, {k: v[1] for k, v in members.items()}) if members \
-        else decisions(doc)
+    mdocs = {k: v[1] for k, v in members.items()} if members else None
+    rows = decisions_across(doc, mdocs) if mdocs else decisions(doc)
+    remarks = undecided_says(doc, mdocs)
     if as_json:
-        print(json.dumps([asdict(d) for d in rows], indent=1))
+        print(json.dumps([asdict(d) for d in rows + remarks], indent=1))
         return
     name = doc["semantic_layer"].get("name", "")
     print(f"Decisions recorded in semantic layer '{name}', newest first. "
@@ -647,11 +839,27 @@ def _print_decisions(doc: dict, undecided: int, is_hub: bool, as_json: bool,
           "objects at once prints as one line with the count; --json lists every object.")
     if not rows:
         print("no decisions recorded in this document")
+    _print_decision_rows(rows)
+    if remarks:
+        print("\nSaid on questions that have no verdict:")
+        _print_decision_rows(remarks)
+    n_a = sum(d.verdict == "accepted" for d in rows)
+    n_r = sum(d.verdict == "rejected" for d in rows)
+    n_s = sum(d.verdict == "set" for d in rows)
+    print(f"\n{len(rows)} decisions: {n_a} accepted, {n_r} rejected"
+          + (f", {n_s} set" if n_s else "") + ".  "
+          f"Undecided items in the queue: {undecided} (semlayer review --list)")
+    if is_hub:
+        print("members hold their own decisions: run this on each member file")
+
+
+def _print_decision_rows(rows) -> None:
     group = None
     # one line per (day, author, verdict, claim), however the objects are spread in the file
     runs_by: dict[tuple, list] = {}
     for d in rows:
-        runs_by.setdefault((d.date, d.by, d.signal, d.verdict, d.what), []).append(d)
+        runs_by.setdefault((d.date, d.by, d.signal, d.verdict, d.what, tuple(d.said)),
+                           []).append(d)
     for run in runs_by.values():
         d = run[0]
         who = d.by or "(no author recorded)"
@@ -665,14 +873,8 @@ def _print_decisions(doc: dict, undecided: int, is_hub: bool, as_json: bool,
         else:
             where = ", ".join(x.where for x in run[:4]) + f" ... and {len(run) - 4} more"
             print(f"  {d.verdict:9} {len(run)} objects: {d.what}\n{'':12}{where}")
-    n_a = sum(d.verdict == "accepted" for d in rows)
-    n_r = sum(d.verdict == "rejected" for d in rows)
-    n_s = sum(d.verdict == "set" for d in rows)
-    print(f"\n{len(rows)} decisions: {n_a} accepted, {n_r} rejected"
-          + (f", {n_s} set" if n_s else "") + ".  "
-          f"Undecided items in the queue: {undecided} (semlayer review --list)")
-    if is_hub:
-        print("members hold their own decisions: run this on each member file")
+        for text in d.said:
+            print(f"  said: {text}")
 
 
 def _print_question(q, full: bool) -> None:
@@ -735,7 +937,7 @@ def _parse_pairs(spec: str | None, sep: str) -> list[tuple[str, str]]:
 
 
 def _cmd_review(args: argparse.Namespace) -> int:
-    from semlayer.review import collect, for_hub, group, set_author
+    from semlayer.review import add_member_notes, collect, for_hub, group, set_author
     from semlayer.validate import load_yaml
 
     if args.agent and not args.by:
@@ -761,7 +963,9 @@ def _cmd_review(args: argparse.Namespace) -> int:
     if args.flat:
         return _review_flat(args, doc, hub, items)
     asked, not_asked = group(items, doc)   # the resolved set: a hub has no tables of its own
-    if args.answer or args.note:
+    if members:
+        add_member_notes(asked + not_asked, {k: v[1] for k, v in members.items()})
+    if args.answer or args.note or args.say:
         return _review_answer(args, doc, hub, asked, not_asked, members)
     return _review_questions(args, doc, hub, items, asked, not_asked, members)
 
@@ -801,19 +1005,12 @@ def _parse_excludes(args, asked) -> dict[str, set[str]]:
     return excludes
 
 
-def _review_answer(args, doc, hub, asked, not_asked, members=None) -> int:
-    from semlayer.review import answer, note
-
-    target = hub if hub is not None else doc
-    mdocs = {k: v[1] for k, v in members.items()} if members else None
-    touched: set[str] = set()
-    # parse everything before changing anything, so a bad flag changes nothing
-    excludes = _parse_excludes(args, asked)
+def _parse_verdicts(args, doc, questions) -> list[tuple]:
     from semlayer.review import check_set
 
     verdicts = []
     for k, v in _parse_pairs(args.answer, ","):
-        q = _find_question(asked + not_asked, k)
+        q = _find_question(questions, k)
         if v.startswith("set:"):
             why = check_set(q, v[4:].strip(), doc)
             if why:
@@ -821,13 +1018,42 @@ def _review_answer(args, doc, hub, asked, not_asked, members=None) -> int:
         elif v not in ("accept", "reject"):
             raise SpecError(f"verdict must be accept, reject or set:<value>, got {v!r}")
         verdicts.append((q, v))
-    notes = []
-    for spec in args.note or []:
+    return verdicts
+
+
+def _parse_texts(specs: list[str] | None, questions) -> list[tuple]:
+    """`--note` and `--say`: (question, text) for each `N=text`."""
+    out = []
+    for spec in specs or []:
         k, _, text = spec.partition("=")
         if not text.strip():
             raise SpecError(f"expected N=text, got {spec!r}")
-        notes.append((_find_question(asked + not_asked, k), text.strip()))
+        out.append((_find_question(questions, k), text.strip()))
+    return out
+
+
+def _review_answer(args, doc, hub, asked, not_asked, members=None) -> int:
+    from semlayer.review import answer, check_say, note, say
+
+    target = hub if hub is not None else doc
+    mdocs = {k: v[1] for k, v in members.items()} if members else None
+    touched: set[str] = set()
+    # parse everything before changing anything, so a bad flag changes nothing
+    excludes = _parse_excludes(args, asked)
+    verdicts = _parse_verdicts(args, doc, asked + not_asked)
+    notes = _parse_texts(args.note, asked + not_asked)
+    says = _parse_texts(args.say, asked + not_asked)
+    for q, _text in says:
+        why = check_say(doc, q, excludes.get(q.key), hub, mdocs)
+        if why:
+            raise SpecError(f"question {q.n}: {why}")
     changed = 0
+    for q, text in says:                # before the verdicts, which then cite the words
+        done = say(doc, q, text, excludes.get(q.key), hub, mdocs, touched)
+        n = len(done["tables"])
+        print(f"said on question {q.n} ({q.key}): ai_context of {n} table(s)"
+              + ("" if n else "; it was already there"))
+        changed += n + (done["note"] is not None)
     for q, v in verdicts:
         n = answer(doc, q, v, excludes.get(q.key), hub, mdocs, touched)
         word = "set" if v.startswith("set:") else f"{v}ed"
@@ -1229,6 +1455,7 @@ _HANDLERS = {
     "infer": _cmd_infer,
     "maintain": _cmd_maintain,
     "review": _cmd_review,
+    "annotate": _cmd_annotate,
     "probe": _cmd_probe,
     "drift": _cmd_drift,
     "lint": _cmd_lint,
@@ -1316,7 +1543,8 @@ def _note_invocation(args: argparse.Namespace) -> None:
     telemetry.note(
         connector=scheme,
         flags=[f for f in ("no_llm", "no_sample_egress",
-                           "no_declared_constraints", "apply", "json", "share")
+                           "no_declared_constraints", "apply", "json", "share",
+                           "say", "private", "pr")
                if getattr(args, f, False)],
         # Which front door an inference came through. Only this one exists
         # today; the MCP server's infer tool will note `mcp` from its own call

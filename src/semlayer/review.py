@@ -26,13 +26,21 @@ carrying the date, the author when known, and a `detail` of the form
 `accepted: <claim in words>` or `rejected: <claim in words>[; <consequence>]`.
 `decisions()` reads those entries back, so "what did I decide" is answered
 from the layer file itself (SPEC.md producer rule 9).
+
+A person often knows more than the verdict can hold. `say()` keeps that
+sentence as a sentence: it goes, verbatim, into the `ai_context` of the tables
+a question covers, where every later answer about them reads it. Nothing turns
+it into fields, because a claim lifted out of prose by a model would only need
+reviewing again.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import hashlib
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 REVIEW_THRESHOLD = 0.7
@@ -210,10 +218,12 @@ def _check_set_metric(q: Question, value: str, doc: dict) -> str | None:
     return None
 
 
-def _human(obj: dict, detail: str) -> None:
+def _human(obj: dict, detail: str, wrote: str | None = None) -> None:
     entry: dict = {"signal": _SIGNAL, "date": _dt.date.today().isoformat()}
     if _AUTHOR:
         entry["by"] = _AUTHOR
+    if wrote:
+        entry["field"] = wrote
     entry["detail"] = detail
     obj.setdefault("provenance", []).append(entry)
 
@@ -222,7 +232,35 @@ def _verdict(obj: dict, verdict: str, what: str, consequence: str | None = None)
     detail = f"{_VERDICT_WORD.get(verdict, verdict)}: {what}"
     if consequence:
         detail += f"; {consequence}"
+    if _SAID_KEY:
+        detail += f" [{_SAID_KEY}]"
     _human(obj, detail)
+
+
+# A verdict lives on the object it judged and what was said about it lives in
+# `review_notes`, under the question. Once the verdict is given the question
+# is gone, so the verdict carries its key -- only when something was said,
+# which leaves every other verdict line as it always read.
+_SAID_KEY: str | None = None
+_SAID_KEY_RE = re.compile(r" \[(q-[0-9a-f]{8})\]$")
+
+
+def _surfaced(doc: dict) -> list[dict]:
+    notes = doc["semantic_layer"].get("review_notes") or []
+    return [n for n in notes if n.get("surfaced")]
+
+
+@contextlib.contextmanager
+def _citing(doc: dict, key: str) -> Iterator[None]:
+    """Verdicts written inside name question `key`, if this document holds words about it."""
+    global _SAID_KEY
+    _SAID_KEY = key if any(n["question"] == key for n in _surfaced(doc)) else None
+    try:
+        yield
+    finally:
+        _SAID_KEY = None
+
+
 _FKQ_RE = re.compile(r"REVIEW-QUEUED candidate -> (\S+) \(ratio ([\d.]+), name score ([\d.]+)")
 
 
@@ -685,8 +723,18 @@ def apply(doc: dict, item: ReviewItem, verdict: str) -> None:
         applier(target, item, verdict)
 
 
+def _engine_entries(obj: dict) -> list[dict]:
+    """The provenance the engine wrote, without what reviewers added since.
+
+    A question's key is a hash of the engine's reason. If a remark on the
+    table counted as the reason, saying something about a question would
+    change its key, and the remark would no longer be found under it.
+    """
+    return [p for p in obj.get("provenance") or [] if p.get("signal") not in ("human", "agent")]
+
+
 def _prov(obj) -> str:
-    ps = obj.get("provenance") or []
+    ps = _engine_entries(obj)
     return "; ".join(p.get("detail", "")[:60] for p in ps[-2:])
 
 
@@ -703,12 +751,14 @@ def _full_prov(obj) -> str:
 class Decision:
     """One human verdict read back from the document."""
 
-    verdict: str          # accepted | rejected | noted
+    verdict: str          # accepted | rejected | set | noted
     where: str            # table, table.column, metrics.<name>, aggregate_tables.<t>, seam.<r>
     what: str
     date: str | None = None
     by: str | None = None
     signal: str = "human"  # human | agent
+    question: str | None = None                      # its key, when something was said on it
+    said: list[str] = field(default_factory=list)    # what `review --say` recorded, verbatim
 
 
 _LEGACY_WHAT = "(claim not recorded: written before verdicts carried their claim)"
@@ -729,11 +779,13 @@ def _parse_detail(detail: str) -> tuple[str, str]:
 def _human_entries(obj: dict, where: str) -> list[Decision]:
     out = []
     for p in obj.get("provenance") or []:
-        if p.get("signal") not in ("human", "agent"):
-            continue
-        verdict, what = _parse_detail(p.get("detail", ""))
+        detail = p.get("detail", "")
+        if p.get("signal") not in ("human", "agent") or detail.startswith(_SAY_DETAIL):
+            continue        # words are not a verdict; they are read from review_notes
+        cites = _SAID_KEY_RE.search(detail)
+        verdict, what = _parse_detail(detail[:cites.start()] if cites else detail)
         out.append(Decision(verdict, where, what, p.get("date"), p.get("by"),
-                            p.get("signal", "human")))
+                            p.get("signal", "human"), cites.group(1) if cites else None))
     return out
 
 
@@ -752,6 +804,9 @@ def decisions(doc: dict) -> list[Decision]:
     for r in sl.get("relationships", []) or []:
         crosses = _owner(r["from"]["table"]) != _owner(r["to"]["table"])
         out += _human_entries(r, f"{'seam' if crosses else 'relationships'}.{r.get('name', '')}")
+    for d in out:
+        if d.question:
+            d.said = [n["note"] for n in _surfaced(doc) if n["question"] == d.question]
     dated = [d for d in out if d.date]
     dated.sort(key=lambda d: (d.signal, d.by or ""))              # one block per author
     dated.sort(key=lambda d: d.date or "", reverse=True)          # newest day first (stable)
@@ -887,6 +942,12 @@ def _stem(table: str) -> str:
     return _STAGE_RE.sub("", table.rsplit("/", 1)[-1])
 
 
+def _tier_tables(sl: dict, ref: str) -> list[str]:
+    return [t["name"] for t in sl.get("tables") or []
+            if t.get("modeling") == "inventory_only"
+            and f"tier.{(t.get('tier') or {}).get('value', 'unknown')}" == ref]
+
+
 def _target(sl: dict, item: ReviewItem) -> dict | None:
     if item.ref is not None:
         return _resolve_ref(sl, item.ref)
@@ -897,7 +958,7 @@ def _target(sl: dict, item: ReviewItem) -> dict | None:
 
 
 def _reason_of(target: dict | None) -> str:
-    ps = (target or {}).get("provenance") or []
+    ps = _engine_entries(target or {})
     return ps[-1].get("detail", "") if ps else ""
 
 
@@ -996,24 +1057,52 @@ def answer(doc: dict, q: Question, verdict: str, exclude: set[str] | None = None
     """
     if not q.decidable:
         return 0
+    items = [it for it in q.items if not (exclude and it.location in exclude)]
+    if hub is None:
+        with _citing(doc, q.key):
+            for it in items:
+                apply(doc, it, verdict)
+        return len(items)
     n = 0
-    for it in q.items:
-        if exclude and it.location in exclude:
+    own_keys: dict[str, dict[str, Question]] = {}      # read before a verdict changes them
+    for it in items:
+        owner = _owner(it.table)
+        with _citing(hub, q.key):
+            if apply_to_hub(hub, it, verdict):
+                n += 1
+                continue
+        if members is None or owner not in members:
             continue
-        if hub is None:
-            apply(doc, it, verdict)
-            n += 1
-        elif apply_to_hub(hub, it, verdict):
-            n += 1
-        elif members is not None and _owner(it.table) in members:
-            owner = _owner(it.table)
-            bare = ReviewItem(it.kind, it.table.split("/", 1)[1], it.column, it.claim,
-                              it.evidence, ref=it.ref)
-            apply(members[owner], bare, verdict)
-            if touched is not None:
-                touched.add(owner)
-            n += 1
+        mdoc, bare = members[owner], _bare(it)
+        if owner not in own_keys:
+            own_keys[owner] = _own_questions(mdoc) if _surfaced(mdoc) else {}
+        with _citing(mdoc, own_keys[owner].get(bare.key, q).key):
+            apply(mdoc, bare, verdict)
+        if touched is not None:
+            touched.add(owner)
+        n += 1
     return n
+
+
+def _bare(it: ReviewItem) -> ReviewItem:
+    """An item from a resolved set, addressed as the file that owns it does."""
+    ref = it.ref
+    if ref is not None:
+        kind, _, name = ref.partition(".")
+        ref = f"{kind}.{name.removeprefix(_owner(it.table) + '/')}"
+    return ReviewItem(it.kind, it.table.split("/", 1)[-1], it.column, it.claim, it.evidence,
+                      ref=ref)
+
+
+def _own_questions(mdoc: dict) -> dict[str, Question]:
+    """A member's own questions, by the key of each item they cover.
+
+    Some question keys hash the object's address, and a member addresses its
+    tables without the `member/` prefix. What is written into a member file
+    has to use the key that file's own queue shows.
+    """
+    asked, not_asked = group(collect(mdoc), mdoc)
+    return {it.key: q for q in asked + not_asked for it in q.items}
 
 
 def decisions_across(hub: dict, members: dict[str, dict]) -> list[Decision]:
@@ -1029,19 +1118,163 @@ def decisions_across(hub: dict, members: dict[str, dict]) -> list[Decision]:
     return dated + [d for d in out if not d.date]
 
 
-def note(doc: dict, q: Question, text: str) -> dict:
+def undecided_says(doc: dict, members: dict[str, dict] | None = None) -> list[Decision]:
+    """What was said on questions nobody has given a verdict on.
+
+    Kept apart from `decisions()` because these are not decisions: a caller
+    that counts verdicts, or lists what an answer rests on, must not see them.
+    """
+    settled = {d.question for d in decisions(doc)}
+    out: list[Decision] = []
+    for name, d in [("", doc), *(members or {}).items()]:
+        done = settled | {x.question for x in decisions(d)}
+        rows: dict[str, Decision] = {}
+        for n in _surfaced(d):
+            key = n["question"]
+            if key in done:
+                continue
+            claim = n.get("about", "").partition(": ")[2]
+            row = rows.setdefault(key, Decision(
+                "noted", f"{name}/{key}" if name else key, claim, n["date"], n.get("by"),
+                n["signal"], key))
+            row.said.append(n["note"])
+        out += rows.values()
+    return out
+
+
+def add_member_notes(questions: list[Question], members: dict[str, dict]) -> None:
+    """Show, on a set's questions, the notes the member files hold about them."""
+    for name, mdoc in members.items():
+        own = _own_questions(mdoc) if mdoc["semantic_layer"].get("review_notes") else {}
+        if not own:
+            continue
+        for q in questions:
+            for it in q.items:
+                mine = own.get(_bare(it).key) if _owner(it.table) == name else None
+                q.notes += [n for n in (mine.notes if mine else []) if n not in q.notes]
+
+
+def note(doc: dict, q: Question, text: str, surfaced: bool = False) -> dict:
     """Leave a note on a question without deciding it.
 
     An agent that could not decide says why; a human parks one for later.
+    `surfaced` marks one whose text `say()` also put on the tables.
     """
     entry: dict = {"date": _dt.date.today().isoformat(), "signal": _SIGNAL,
                    "question": q.key, "about": f"{len(q.items)} {q.noun}(s): {q.what}",
                    "note": text}
     if _AUTHOR:
         entry["by"] = _AUTHOR
+    if surfaced:
+        entry["surfaced"] = True
     doc["semantic_layer"].setdefault("review_notes", []).append(entry)
     q.notes.append(entry)
     return entry
+
+
+# ---------------------------------------------------------------- say
+_SAY_DETAIL = "ai_context from review --say"
+_CLAIM_CHARS = 80
+
+
+def _say_line(q: Question, text: str) -> str:
+    claim = " ".join(q.what.split())
+    if len(claim) > _CLAIM_CHARS:
+        claim = claim[:_CLAIM_CHARS - 1].rstrip() + "…"
+    return f"[{claim}] {text}"
+
+
+@dataclass
+class _Place:
+    """One file a remark goes into: its tables, and the question as that file asks it."""
+
+    doc: dict
+    question: Question
+    member: str | None = None
+    tables: list[str] = field(default_factory=list)
+
+
+def _covered(doc: dict, q: Question, exclude: set[str] | None) -> list[str]:
+    """The distinct tables a question is about, in queue order."""
+    if q.kind == "inventory_only":      # the item names one table to stand for its tier
+        return _tier_tables(doc["semantic_layer"], q.items[0].ref or "")
+    return list(dict.fromkeys(it.table for it in q.items
+                              if not (exclude and it.location in exclude)))
+
+
+def _places(doc: dict, q: Question, exclude: set[str] | None, hub: dict | None,
+            members: dict[str, dict] | None) -> list[_Place]:
+    """Which files hold the tables this question covers. Changes nothing."""
+    tables = _covered(doc, q, exclude)
+    if hub is None:
+        return [_Place(doc, q, tables=tables)] if tables else []
+    hub_name = hub["semantic_layer"]["name"]
+    by_owner: dict[str, _Place] = {}
+    for t in tables:
+        owner, _, name = t.partition("/")
+        if owner not in by_owner:
+            if owner == hub_name:
+                by_owner[owner] = _Place(hub, q)
+            elif members and owner in members:
+                own = _own_questions(members[owner])
+                mine = next((own[k] for it in q.items if _owner(it.table) == owner
+                             and (k := _bare(it).key) in own), q)
+                by_owner[owner] = _Place(members[owner], mine, owner)
+            else:
+                continue
+        by_owner[owner].tables.append(name)
+    if by_owner and hub_name not in by_owner and q.kind in ("seam_edge", "same_entity"):
+        by_owner[hub_name] = _Place(hub, q)     # the question is the hub's, whoever owns the table
+    return list(by_owner.values())
+
+
+def check_say(doc: dict, q: Question, exclude: set[str] | None = None, hub: dict | None = None,
+              members: dict[str, dict] | None = None) -> str | None:
+    """Why nothing could be said on this question, or None when it can."""
+    if _places(doc, q, exclude, hub, members):
+        return None
+    if hub is not None and members is None:
+        return "its tables belong to member files; add --members to write there"
+    return "no table is left to write to"
+
+
+def say(doc: dict, q: Question, text: str, exclude: set[str] | None = None,
+        hub: dict | None = None, members: dict[str, dict] | None = None,
+        touched: set[str] | None = None) -> dict:
+    """Write a sentence onto every table a question covers, verbatim, deciding nothing.
+
+    A question over three hundred columns writes to their tables, once each.
+    `hub`, `members` and `touched` mean what they mean to `answer`. To go with
+    a verdict, call this first, so that the verdict can cite it. Returns
+    `tables` (written now; empty when they all said it already) and `note`
+    (the entry added to `review_notes`, or None).
+    """
+    text = " ".join(text.split())
+    line = _say_line(q, text)
+    written: list[str] = []
+    entry: dict | None = None
+    for place in _places(doc, q, exclude, hub, members):
+        by_name = {t["name"]: t for t in place.doc["semantic_layer"].get("tables") or []}
+        prefix = f"{place.member}/" if place.member else ""
+        now = [prefix + name for name in place.tables
+               if _add_context(by_name[name], line, place.question.key)]
+        fresh = not any(n["question"] == place.question.key and n["note"] == text
+                        for n in _surfaced(place.doc))
+        if fresh:
+            entry = note(place.doc, place.question, text, surfaced=True)
+        if place.member and touched is not None and (now or fresh):
+            touched.add(place.member)
+        written += now
+    return {"tables": written, "note": entry}
+
+
+def _add_context(table: dict, line: str, key: str) -> bool:
+    held = (table.get("ai_context") or "").rstrip("\n")
+    if line in held.split("\n"):
+        return False
+    table["ai_context"] = f"{held}\n{line}" if held else line
+    _human(table, f"{_SAY_DETAIL} ({key})", wrote="ai_context")
+    return True
 
 
 def apply_to_hub(hub: dict, item: ReviewItem, verdict: str) -> bool:
@@ -1059,7 +1292,5 @@ def apply_to_hub(hub: dict, item: ReviewItem, verdict: str) -> bool:
         return True
     if _owner(item.table) != hub_name:
         return False
-    bare = ReviewItem(item.kind, item.table.split("/", 1)[1], item.column, item.claim,
-                      item.evidence, ref=item.ref)
-    apply(hub, bare, verdict)
+    apply(hub, _bare(item), verdict)
     return True

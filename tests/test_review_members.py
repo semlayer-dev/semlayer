@@ -12,7 +12,7 @@ OSS = Path(__file__).resolve().parent.parent
 
 def _member(name, table):
     return {"semantic_layer": {
-        "spec_version": "0.6.0", "name": name, "warehouse": "snowflake:ANALYTICS",
+        "spec_version": "0.7.0", "name": name, "warehouse": "snowflake:ANALYTICS",
         "tables": [{"name": table, "source": f"{name}.{table}", "primary_key": ["id"],
                     "columns": [
                         {"name": "id", "sql_type": "INTEGER", "semantic_type": "identifier",
@@ -27,7 +27,7 @@ def _member(name, table):
 def _estate(tmp_path):
     (tmp_path / "finance.yaml").write_text(yaml.safe_dump(_member("finance", "dim_cost_center")))
     (tmp_path / "sales.yaml").write_text(yaml.safe_dump(_member("sales", "dim_territory")))
-    hub = {"semantic_layer": {"spec_version": "0.6.0", "name": "acme",
+    hub = {"semantic_layer": {"spec_version": "0.7.0", "name": "acme",
                               "members": [{"name": "finance", "path": "finance.yaml"},
                                           {"name": "sales", "path": "sales.yaml"}]}}
     p = tmp_path / "acme.yaml"

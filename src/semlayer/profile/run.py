@@ -255,7 +255,7 @@ def profile_with_stats(source, no_sample_values: bool = False, llm=None, context
     doc_name = document_name(name, schema, source)
     out: dict = {
         "semantic_layer": {
-            "spec_version": "0.6.0",
+            "spec_version": "0.7.0",
             "name": doc_name,
             # Which warehouse this describes, credential-free and portable, so
             # a consumer holding several documents can tell whether two tables

@@ -2,6 +2,73 @@
 
 ## Unreleased
 
+### Spec 0.7.0: a layer can hold a suggestion without believing it
+
+Someone who knows that finance never counts cancelled orders had two choices:
+edit the shared file, or tell nobody. The format had no way to write down a
+claim that is not yet agreed. It has one now, and a second document for the
+notes that never needed agreement (spec 0.6.0 → 0.7.0, MINOR).
+
+- **`proposals[]`** on a layer: pending changes to named fields, with who made
+  them, why, and what was checked. A consumer must not apply one; it should
+  say a pending one exists when it answers from the object concerned.
+  Accepted and rejected proposals stay as the record. The lifecycle values are
+  unchanged: a certified table with a suggestion against it is still
+  certified (SPEC.md 2.14).
+- **`provenance[].field`**: which field an entry authored, so a description a
+  person wrote can be told apart from the inferred content around it.
+- **`review_notes[].surfaced`**: the note's text was also written to the
+  object's `ai_context`.
+- **A new kind of document, `semantic_annotations`**, with its own schema: one
+  person's notes, synonyms, advisory filters and saved queries over a layer
+  they do not own. It names its base and can only add. There is no field for a
+  required filter, a deprecation, a type or a foreign key, so the schema
+  refuses them; those are proposals (SPEC.md 2.15).
+
+`validate` checks what the schemas cannot: that a proposal's value has the
+shape its kind needs, that its target exists, and that its id matches its
+content. An annotations document can be checked against its base, where a
+row whose table has gone is a warning rather than an error.
+
+Everything is additive, so a 0.6.0 document validates against the 0.7.0
+schema unchanged. That is also how it is validated: the package ships the
+current schema only, not one per released version.
+
+### Knowledge after inference: `annotate`, and words at the point of review
+
+A layer exists on Monday; the finance handbook arrives on Tuesday. Until now
+the only way to apply it was to profile the warehouse again. `semlayer
+annotate LAYER --context PATH` runs the same document pass `infer --context`
+runs, over a layer already on disk, with no connection and (under `--no-llm`)
+no model: dictionary rows fill descriptions where none exist, decode and
+ratio claims a regex can prove are applied, and a dictionary type column is
+applied only below the review threshold, corroborated when it agrees,
+recorded as a conflict when it does not. With a model, one call per named
+table writes a description where none exists and up to ten usage notes;
+filter, deprecation and routing sentences are reported, not applied.
+
+The same verb takes statements from whoever owns the file: `note`,
+`describe`, `synonym`, `filter`, `deprecate`, `route`, `fk`, `type`, `query`.
+Each writes with `human` provenance and the discipline `set` has: a filter
+expression must parse in the document's dialect, name only the table's own
+columns and no subquery; a replacement must resolve; a type must be spec
+vocabulary; a saved query must pass lint. Anything a consumer acts on marks
+the object `reviewed`. Each command prints one line saying which it did.
+([docs/annotate.md](docs/annotate.md))
+
+`review --say "K=text"` attaches a sentence to the tables a question covers,
+in `ai_context`, where every agent reads it verbatim; the question stays open
+unless a verdict is given with it, and `--decisions` prints what was said.
+`review_answer` over MCP takes the same `say`.
+
+`table_detail` now returns the whole knowledge block (usage notes, required
+and access filters, saved queries with their `verified` flag), and the dbt
+export carries usage notes and required filters: notes in `meta`, required
+filters composed into every exported metric's `filter` over that table, with
+`scope: measures` honoured for counts and advisory filters listed as losses.
+Usage notes are bounded at 10 per table and 220 characters each, the length
+the rendered context already cuts at.
+
 ### A refused query says what the model needs to fix it
 
 Two lint findings were telling an agent that its SQL was wrong without

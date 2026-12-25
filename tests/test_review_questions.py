@@ -26,7 +26,7 @@ def _doc():
     pk = {"name": "id", "sql_type": "INTEGER", "semantic_type": "identifier",
           "entity_role": "primary_key"}
     return {"semantic_layer": {
-        "spec_version": "0.6.0", "name": "shop", "warehouse": "duckdb:shop",
+        "spec_version": "0.7.0", "name": "shop", "warehouse": "duckdb:shop",
         "tables": [
             table("dim_account", [pk, _col("account_name", "name", "dimension", 0.65,
                                           "name rule -> name"),

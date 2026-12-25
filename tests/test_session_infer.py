@@ -492,7 +492,7 @@ def test_a_real_resolved_hub_claims_nothing(tmp_path):
     had been written by a model."""
     def member(name, model, description):
         doc = {"semantic_layer": {
-            "spec_version": "0.6.0", "name": name,
+            "spec_version": "0.7.0", "name": name,
             "warehouse": "duckdb:w.duckdb",
             "generated_by": {"engine": "0.6.0b1", "model": model},
             "tables": [{"name": f"{name}_t", "source": f"main.{name}_t",
@@ -504,7 +504,7 @@ def test_a_real_resolved_hub_claims_nothing(tmp_path):
     members = [member("sales", "haiku-4-5/escalation", "written by a model"),
                member("ops", "none/heuristic", "")]
     sess.save_document(tmp_path / "hub.yaml", {"semantic_layer": {
-        "spec_version": "0.6.0", "name": "hub",
+        "spec_version": "0.7.0", "name": "hub",
         "generated_by": {"engine": "0.6.0b1", "model": "none/heuristic"},
         "members": members}})
 

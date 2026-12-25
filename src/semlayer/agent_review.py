@@ -162,6 +162,10 @@ def _check_shape(q, verdict: str, decided_by: str) -> dict | None:
             f"{q.key} is shown but not asked: {q.on_reject}",
             "Tell the user what it says and move on; there is nothing to "
             "record here.")
+    if not verdict.strip():
+        return _refuse(
+            "no verdict was given, so the question stays open",
+            f"To decide it, put it to the user: {q.what}")
     if verdict.split(":", 1)[0] not in ("accept", "reject", "set"):
         return _refuse(
             f"verdict must be accept, reject or set:<value>, not {verdict!r}",
@@ -198,10 +202,27 @@ def _check(q, verdict: str, decided_by: str, doc: dict) -> dict | None:
     return None
 
 
-def answer(doc: dict, key: str, verdict: str, decided_by: str,
+def _keep_words(doc: dict, q, decided_by: str, note: str | None, say: str | None,
+                refusal: dict) -> None:
+    """Keep what was written along with a verdict that was refused."""
+    if note:
+        refusal["note_recorded"] = review.note(doc, q, note)
+        refusal["next"] = (f"{refusal['next']} Your note is on the "
+                           "question and shows up in review_decisions.")
+    # `say` puts words on shared tables, so they are not signed by guesswork
+    if say and decided_by in ("agent", "person"):
+        refusal["said_on"] = review.say(doc, q, say)["tables"]
+        refusal["next"] = (f"{refusal['next']} What you passed as `say` is on "
+                           "the tables in `said_on`; the question is still open.")
+
+
+def answer(doc: dict, key: str, verdict: str, decided_by: str,  # noqa: PLR0913, PLR0917
            by: str | None = None, exclude: list[str] | None = None,
-           note: str | None = None) -> dict:
+           note: str | None = None, say: str | None = None) -> dict:
     """Record one verdict over every object the question covers.
+
+    `note` stays on the question. `say` also goes, verbatim, into the
+    `ai_context` of the tables it covers, where later answers read it.
 
     Returns what it changed and what is left, never a bare error: a refusal
     carries what to do instead, because the agent's next move is the whole
@@ -213,15 +234,11 @@ def answer(doc: dict, key: str, verdict: str, decided_by: str,
                        "Call review_questions for the current keys.")
     refusal = _check(q, verdict, decided_by, doc)
     if refusal is not None:
-        if note:
-            review.set_author(by or None, signal=_signal(decided_by))
-            try:
-                entry = review.note(doc, q, note)
-            finally:
-                review.set_author(None)
-            refusal["note_recorded"] = entry
-            refusal["next"] = (f"{refusal['next']} Your note is on the "
-                               "question and shows up in review_decisions.")
+        review.set_author(by or None, signal=_signal(decided_by))
+        try:
+            _keep_words(doc, q, decided_by, note, say, refusal)
+        finally:
+            review.set_author(None)
         return refusal
 
     if not by:
@@ -231,17 +248,17 @@ def answer(doc: dict, key: str, verdict: str, decided_by: str,
             "guess it, and never use your client's name. For yourself: pass "
             "something a human would recognise, like 'claude-code/opus'.")
 
+    skip = set(exclude) if exclude else None
+    said: dict = {}
     review.set_author(by, signal=_signal(decided_by))
     try:
-        n = review.answer(doc, q, verdict, set(exclude) if exclude else None)
+        if say:         # before the verdict, which then cites the words
+            said["said_on"] = review.say(doc, q, say, skip)["tables"]
+        n = review.answer(doc, q, verdict, skip)
+        if note:
+            review.note(doc, q, note)
     finally:
         review.set_author(None)
-    if note:
-        review.set_author(by, signal=_signal(decided_by))
-        try:
-            review.note(doc, q, note)
-        finally:
-            review.set_author(None)
     left = _open_questions(doc)
     return {
         "recorded": True,
@@ -251,6 +268,7 @@ def answer(doc: dict, key: str, verdict: str, decided_by: str,
         "signal": _signal(decided_by),
         "by": by,
         "open_questions_left": left,
+        **said,
         "next": ("It is in the document and in effect now -- this claim stops "
                  "appearing as an assumption on later answers. Tell the user "
                  "in one short sentence what was recorded and in whose name. "
@@ -266,7 +284,7 @@ def decisions(doc: dict) -> dict:
     instead is make it visible everywhere it could matter.
     """
     rows = [{"verdict": d.verdict, "where": d.where, "what": d.what,
-             "date": d.date, "by": d.by, "signal": d.signal}
+             "date": d.date, "by": d.by, "signal": d.signal, "said": d.said}
             for d in review.decisions(doc)]
     notes = (doc.get("semantic_layer") or {}).get("review_notes") or []
     by_agent = sum(1 for r in rows if r["signal"] == "agent")

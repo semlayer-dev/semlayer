@@ -163,6 +163,35 @@ def _select_tables(doc: dict, question: str) -> tuple[list[str], list[dict]]:
     return detailed, index
 
 
+# Bounds on the prose one table may put in the context. Authored notes are
+# capped at the same count and length when they are written; the renderer
+# repeats the cap because a document can also be edited by hand.
+#
+# The first notes keep a shorter cut. The rendered context is part of the user
+# prompt, and a recorded answer is keyed on the hash of that prompt: messy_mart
+# carries a 269-character inferred SCD2 note, so showing it whole would orphan
+# the recordings behind docs/benchmark.md. No fixture has more than two notes
+# on a table. Lift this the next time the answers are re-recorded.
+_MAX_NOTES = 10
+_NOTE_CHARS = 300
+_PINNED_NOTES = 2
+_PINNED_NOTE_CHARS = 220
+
+
+def _access_filter_line(f: dict) -> str:
+    """One row-access rule, with the user attribute that decides who it applies to."""
+    expr = f["expr"]
+    if isinstance(expr, dict):   # per-dialect map; the answerer writes DuckDB
+        expr = expr.get("duckdb") or next(iter(expr.values()), "")
+    return f"  access_filter: {expr} (user_attribute: {f['user_attribute']})"
+
+
+def _usage_note_lines(notes: list[str]) -> list[str]:
+    """Usage notes as `rule:` lines, bounded in number and length."""
+    return [f"  rule: {n[:_PINNED_NOTE_CHARS if i < _PINNED_NOTES else _NOTE_CHARS]}"
+            for i, n in enumerate(notes[:_MAX_NOTES])]
+
+
 def _table_header(d: dict) -> list[str]:
     """Header lines for one table: identity, grain, SCD mechanics, notes, rules, filters, pk."""
     lines = [f"TABLE {d['name']} ({d.get('table_type')}) — {d.get('description', '')[:100]}"]
@@ -176,6 +205,7 @@ def _table_header(d: dict) -> list[str]:
         reason = f" — {f['reason'][:90]}" if f.get("reason") else ""
         lines.append(f"  required_filter [{f.get('enforcement', 'required')}; {scope}]: "
                      f"{f['expr']}{reason}")
+    lines.extend(_access_filter_line(f) for f in d.get("access_filters", []))
     if d.get("grain"):
         lines.append(f"  grain: {d['grain']}")
     if d.get("scd"):
@@ -188,8 +218,7 @@ def _table_header(d: dict) -> list[str]:
         lines.append("  scd2: " + " ".join(bits))
     if d.get("ai_context"):
         lines.append(f"  note: {d['ai_context'][:120]}")
-    for n in d.get("usage_notes", []):
-        lines.append(f"  rule: {n[:220]}")
+    lines.extend(_usage_note_lines(d.get("usage_notes", [])))
     pk = d.get("primary_key")
     if pk:
         lines.append(f"  pk: {', '.join(pk)}")

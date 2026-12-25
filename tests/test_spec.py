@@ -117,7 +117,8 @@ def test_packaged_schemas_match_canonical():
     from the canonical repo-root spec/ files."""
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
-    for name in ("semantic-layer.schema.json", "cq-suite.schema.json"):
+    for name in ("semantic-layer.schema.json", "semantic-annotations.schema.json",
+                 "cq-suite.schema.json"):
         canonical = (root / "spec" / name).read_bytes()
         packaged = (root / "src" / "semlayer" / "spec" / name).read_bytes()
         assert canonical == packaged, f"{name}: run cp spec/{name} src/semlayer/spec/"

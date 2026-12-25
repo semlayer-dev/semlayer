@@ -66,7 +66,7 @@ def _no_network_telemetry(monkeypatch, request):
 
 
 _LAYER_DOC = """semantic_layer:
-  spec_version: 0.6.0
+  spec_version: 0.7.0
   name: {name}
   warehouse: {warehouse}
   generated_by:
