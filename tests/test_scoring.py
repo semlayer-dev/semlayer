@@ -104,3 +104,94 @@ def test_strict_role_accuracy_exposes_key_confusions_leniency_credits():
 
     exact = score_types(doc("natural_key"), gold)
     assert exact.role_accuracy == exact.role_accuracy_strict == 1.0
+
+
+def test_aggregations_are_scored_and_the_costly_direction_is_separated():
+    """`aggregations` must be in the Score, with its two error directions apart.
+
+    It went unscored until 2026-12-25, which is how the engine summed a price
+    per unit while every gold fixture recorded that column as avg/min/max: the
+    acceptance criterion was written down and never compared, and the bug
+    reached a user as a metric called `total_unit_price`.
+
+    The directions are not equally costly, and less so here than for
+    table_type. A rate called additive mints a metric that returns a
+    confidently wrong number with nothing to notice. An additive column called
+    a rate only loses a metric, which someone sees is missing.
+    """
+    from semlayer.scoring import score_types
+
+    def doc(aggs):
+        return {"semantic_layer": {"tables": [{"name": "t", "columns": [
+            {"name": n, "semantic_type": "monetary_value", "entity_role": "measure",
+             "aggregations": a} for n, a in aggs.items()]}]}}
+
+    SUM = {"allowed": ["sum", "avg", "min", "max"], "default": "sum"}
+    AVG = {"allowed": ["avg", "min", "max"], "default": "avg"}
+
+    gold = doc({"amount": SUM, "unit_price": AVG, "qty": SUM})
+    draft = doc({"amount": SUM, "unit_price": SUM, "qty": AVG})
+    s = score_types(draft, gold)
+
+    assert s.n_measures == 3
+    assert s.agg_default_accuracy == 1 / 3
+    assert s.additivity_accuracy == 1 / 3
+    assert s.rate_called_additive == 1, "summing unit_price is the expensive error"
+    assert s.additive_called_rate == 1, "and the cheap one is counted apart"
+    assert ("t.unit_price", "sum", "avg") in s.agg_default_confusions
+
+
+def test_a_measure_the_draft_never_classified_counts_as_wrong():
+    """Omitting the block is a failure, not an absence to skip over.
+
+    Skipping it would restore the exact blindness the scorer exists to remove:
+    an engine that emits no `aggregations` at all would score 1.000.
+    """
+    from semlayer.scoring import score_types
+
+    def doc(agg):
+        col = {"name": "unit_price", "semantic_type": "monetary_value",
+               "entity_role": "measure"}
+        if agg is not None:
+            col["aggregations"] = agg
+        return {"semantic_layer": {"tables": [{"name": "t", "columns": [col]}]}}
+
+    gold = doc({"allowed": ["avg", "min", "max"], "default": "avg"})
+    s = score_types(doc(None), gold)
+    assert s.n_measures == 1
+    assert s.agg_default_accuracy == 0.0
+    assert s.additivity_accuracy == 0.0, "an unclassified measure is not additive-correct"
+    assert s.unclassified_measures == 1
+    assert s.rate_called_additive == 0, "it mints no metric, so it is neither direction"
+    assert s.additive_called_rate == 0
+    assert s.agg_default_confusions == [("t.unit_price", None, "avg")]
+
+
+def test_allowed_is_reported_not_gated_because_the_golds_disagree():
+    """`allowed` differs by notation across fixtures, so it cannot be a gate.
+
+    Of the 15 non-additive gold columns, 6 omit `sum` from `allowed`
+    (messy_mart, collision_heavy) and 9 keep it (tpcds_clean, multi_tenant,
+    self_ref); the engine lists `count` for additive measures where most golds
+    do not. Both are notation, not disagreement about the column, so they are
+    counted as convention-only rather than scored as error.
+    """
+    from semlayer.scoring import score_types
+
+    def doc(allowed, default):
+        return {"semantic_layer": {"tables": [{"name": "t", "columns": [
+            {"name": "unit_price", "semantic_type": "monetary_value",
+             "entity_role": "measure",
+             "aggregations": {"allowed": allowed, "default": default}}]}]}}
+
+    # the gold split: same default, differs only on listing `sum`
+    s = score_types(doc(["avg", "min", "max"], "avg"),
+                    doc(["sum", "avg", "min", "max"], "avg"))
+    assert s.agg_default_accuracy == 1.0, "the verdict agrees"
+    assert s.additivity_accuracy == 1.0
+    assert s.agg_allowed_exact == 0.0, "and the notation does not"
+    assert s.agg_allowed_convention_only == 1
+
+    # a real disagreement about the column is NOT excused as convention
+    s2 = score_types(doc(["avg"], "avg"), doc(["avg", "min", "max"], "avg"))
+    assert s2.agg_allowed_convention_only == 0
