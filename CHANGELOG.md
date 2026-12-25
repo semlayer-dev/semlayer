@@ -40,6 +40,45 @@ Found by driving the real ask loop in a browser rather than by testing the
 function that formats the message. A message that exists to be read by a
 model has to be tested through the surface the model reads it from.
 
+### `aggregations` is compared against gold
+
+The field that decides whether a column sums was scored by nothing. Every gold
+fixture recorded `unit_price`, `unit_cost`, `list_price`, `to_usd_rate` and
+`disc_pct` as `avg/min/max`; the engine summed them; nothing failed. A written
+acceptance criterion that no test compared, which is how `total_unit_price`
+reached a user.
+
+`score_types` now reports `agg_default_accuracy`, `additivity_accuracy`, and
+the two error directions apart, as `table_type` already does -- the asymmetry
+is sharper here. A rate scored as additive mints a metric that returns a
+confidently wrong number with nothing to notice. An amount scored as a rate
+only loses a metric, which someone sees is missing.
+
+Three deliberate calls in how it scores:
+
+- **`default` is gated and `allowed` is only reported.** The golds agree on the
+  first and not the second: of 15 non-additive gold columns, 6 omit `sum` from
+  `allowed` and 9 keep it, and the engine lists `count` for additive measures
+  where most golds do not. Gating `allowed` would measure which fixture was
+  run -- on tpcds_clean it reads 0.076, of which 70 of the 73 mismatches are
+  that notation alone. `agg_allowed_convention_only` counts them so the gold's
+  own split stays visible instead of posing as engine error.
+- **A draft that omits the block entirely scores as wrong**, counted in
+  `unclassified_measures`. Written the other way first, and a test caught it:
+  `_additive(None)` is False, so it AGREED with every non-additive gold and an
+  engine emitting nothing at all scored 1.000 -- the same blindness one field
+  over.
+- **The strict floor sits on the finished layer, not the profile stage.** At
+  profile time a count measure is legitimately unclassified (`orders.order_id`
+  carries no aggregations until enrich), so agg_default reads 0.750 and 0.958
+  there by stage ordering rather than error. `test_profile` gates only the
+  costly direction; `test_enrich` gates the finished layer exactly, and also
+  checks the consequence at the metric layer: no metric may be a SUM over a
+  column the layer says is not summable.
+
+Verified by reverting the engine fix: the gate fails naming all five columns,
+`ord_ln.unit_price` among them.
+
 ### A moved prompt no longer reports as a passing build
 
 `except CassetteMiss: pytest.skip(str(e))` appeared at 21 sites across 13 test

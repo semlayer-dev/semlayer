@@ -2,7 +2,8 @@
 """Score a draft (inferred) semantic layer against a gold layer.
 
 Joins objects on table.column names. Reports semantic-type accuracy and
-macro-F1 (per-type breakdown), entity-role accuracy, and PK precision/recall.
+macro-F1 (per-type breakdown), entity-role accuracy, PK precision/recall,
+table_type accuracy, and aggregations (whether a measure sums).
 All eval gates in targets.yaml read from this output shape.
 """
 
@@ -47,6 +48,33 @@ class Score:
     dim_called_fact: int = 0
     fact_called_dim: int = 0
     table_type_confusions: list = field(default_factory=list)
+    # `aggregations` went unscored until 2026-12-25, which is how the engine
+    # summed a price per unit while EVERY gold recorded that column as
+    # avg/min/max. The criterion was written down and never compared, so the
+    # bug reached a user as a metric called `total_unit_price`.
+    #
+    # `default` is the gate and `allowed` is only reported, because the golds
+    # agree on the first and not the second: of the 15 non-additive gold
+    # columns, 6 omit `sum` from `allowed` (messy_mart, collision_heavy) and 9
+    # keep it (tpcds_clean, multi_tenant, self_ref), while the engine lists
+    # `count` for additive measures where most golds do not. Scoring `allowed`
+    # strictly would measure which fixture was run.
+    n_measures: int = 0
+    agg_default_accuracy: float = 0.0
+    additivity_accuracy: float = 0.0
+    # Directional for the same reason table_type is, and the asymmetry is
+    # sharper here. A rate called additive mints a metric that returns a
+    # confidently wrong number nobody can see is wrong -- the reported bug. An
+    # additive column called a rate merely loses a metric, which someone
+    # notices is missing.
+    rate_called_additive: int = 0
+    additive_called_rate: int = 0
+    agg_default_confusions: list = field(default_factory=list)
+    agg_allowed_convention_only: int = 0
+    # Neither a right answer nor a wrong one: the draft gave this measure no
+    # aggregations block at all, so it mints no metric either way.
+    unclassified_measures: int = 0
+    agg_allowed_exact: float = 0.0
 
 
 def _columns(doc: dict) -> dict[str, dict]:
@@ -98,6 +126,74 @@ def _score_table_types(draft: dict, gold: dict, s: Score) -> None:
     s.table_type_accuracy = ok / len(shared)
 
 
+# The two aggregations whose presence in `allowed` is a notation difference
+# rather than a disagreement about the column: `sum` on a non-additive measure
+# (the gold fixtures are split 6/9 on whether to list it) and `count` on an
+# additive one (the engine lists it, most golds do not).
+_CONVENTION_AGGS = frozenset({"sum", "count"})
+
+
+def _additive(agg: dict | None) -> bool:
+    """Whether this column's own default says it adds up."""
+    if not agg:
+        return False
+    return agg.get("default") == "sum"
+
+
+def _score_aggregations(joined: list, s: Score) -> None:
+    """Score `aggregations`, the field that decides whether a column sums.
+
+    Joined on columns the GOLD gives an `aggregations` block. A draft that
+    omits the block entirely is scored as wrong rather than skipped: failing
+    to classify a measure is a failure, and skipping it would restore exactly
+    the blindness this function exists to remove.
+    """
+    measures = [(k, d, g) for k, d, g in joined if g.get("aggregations")]
+    s.n_measures = len(measures)
+    if not measures:
+        return
+
+    default_ok = additivity_ok = allowed_ok = 0
+    for key, d, g in measures:
+        da, ga = d.get("aggregations"), g["aggregations"]
+        gd = ga.get("default")
+
+        # An absent block is never agreement. `_additive(None)` is False, so a
+        # draft that classified nothing at all would otherwise AGREE with every
+        # non-additive gold and score 1.000 on additivity -- the same blindness
+        # in a new place. Counted apart from the two confusion directions
+        # because it is neither: an unclassified measure mints no metric, so it
+        # produces no wrong number and no right one.
+        if not da:
+            s.unclassified_measures += 1
+            s.agg_default_confusions.append((key, None, gd))
+            continue
+
+        dd = da.get("default")
+        if dd == gd:
+            default_ok += 1
+        else:
+            s.agg_default_confusions.append((key, dd, gd))
+
+        d_add, g_add = _additive(da), _additive(ga)
+        if d_add == g_add:
+            additivity_ok += 1
+        elif d_add:
+            s.rate_called_additive += 1
+        else:
+            s.additive_called_rate += 1
+
+        d_allow, g_allow = set(da.get("allowed") or []), set(ga.get("allowed") or [])
+        if d_allow == g_allow:
+            allowed_ok += 1
+        elif dd == gd and (d_allow ^ g_allow) <= _CONVENTION_AGGS:
+            s.agg_allowed_convention_only += 1
+
+    s.agg_default_accuracy = default_ok / len(measures)
+    s.additivity_accuracy = additivity_ok / len(measures)
+    s.agg_allowed_exact = allowed_ok / len(measures)
+
+
 def score_types(draft: dict, gold: dict, lenient: bool = True) -> Score:
     """Join draft and gold columns by table.column and compute type/role/PK metrics."""
     d_cols, g_cols = _columns(draft), _columns(gold)
@@ -138,6 +234,7 @@ def score_types(draft: dict, gold: dict, lenient: bool = True) -> Score:
     s.role_accuracy = role_correct / len(joined)
     s.role_accuracy_strict = role_exact / len(joined)
     _score_table_types(draft, gold, s)
+    _score_aggregations(joined, s)
 
     f1s = []
     for typ in set(list(tp) + list(fp) + list(fn)):

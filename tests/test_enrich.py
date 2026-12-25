@@ -52,6 +52,53 @@ def test_enriched_doc_is_spec_conformant(enriched):
     assert r.ok, "\n".join(r.errors[:5])
 
 
+def test_no_measure_in_the_finished_layer_sums_a_rate(enriched):
+    """The finished layer's `aggregations` must match gold exactly.
+
+    This is the gate the reported bug walked through. `aggregations` was
+    compared by nothing until 2026-12-25: every gold fixture recorded
+    unit_price, unit_cost, list_price, to_usd_rate and disc_pct as avg/min/max,
+    the engine summed them anyway, and a user got a metric called
+    `total_unit_price` -- SUM over a price per unit, a number that scales with
+    the row count and with nothing about the business.
+
+    Gated on the FINISHED layer rather than the profile stage, because that is
+    what a consumer reads and because a count measure is legitimately
+    unclassified until enrich runs (see the note in test_profile).
+
+    Exact, not slack: messy_mart measures 1.000 here (24 gold measures, 5 of
+    them non-additive). A floor set below the measurement is how the previous
+    criterion hid in plain sight for months.
+    """
+    import yaml
+
+    from semlayer.scoring import score_types
+    gold = yaml.safe_load((OSS / "fixtures" / "golds" / "messy_mart.yaml").read_text())
+    s = score_types(enriched, gold)
+
+    assert s.n_measures == 24, f"gold measure count moved: {s.n_measures}"
+    assert s.unclassified_measures == 0, "the finished layer must classify every measure"
+    assert s.rate_called_additive == 0, (
+        f"a rate scored as additive mints a meaningless total: {s.agg_default_confusions}")
+    assert s.additive_called_rate == 0, (
+        f"an amount scored as a rate loses a real metric: {s.agg_default_confusions}")
+    assert s.agg_default_accuracy == 1.0, s.agg_default_confusions
+
+    # And the consequence, checked at the metric layer rather than inferred
+    # from the column: no metric may be a SUM over a non-summable column.
+    cols = {f"{t['name']}.{c['name']}": c
+            for t in enriched["semantic_layer"]["tables"] for c in t.get("columns", [])}
+    for m in enriched["semantic_layer"].get("metrics") or []:
+        if m.get("agg") != "sum":
+            continue
+        key = f"{m.get('table')}.{m.get('column')}"
+        c = cols.get(key)
+        if c is None or not c.get("aggregations"):
+            continue
+        assert "sum" in (c["aggregations"].get("allowed") or []), (
+            f"metric {m['name']} sums {key}, which the layer says is not summable")
+
+
 def test_metric_coverage_vs_gold(enriched):
     """All measurable gold metrics covered (measured 4/4 incl. the filtered
     completed-revenue variant via dictionary-joined decodes)."""

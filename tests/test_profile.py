@@ -94,9 +94,27 @@ def test_profile_with_llm_escalation_meets_floor(fixture, cassette_miss):
     gold = yaml.safe_load((OSS / "fixtures" / "golds" / f"{fixture}.yaml").read_text())
     s = score_types(draft, gold)
     ta, ra = FLOORS_LLM[fixture]
-    print(f"\n[{fixture}+llm] type_acc={s.type_accuracy:.3f} role_acc={s.role_accuracy:.3f} ({llm.spend_summary})")
+    print(f"\n[{fixture}+llm] type_acc={s.type_accuracy:.3f} role_acc={s.role_accuracy:.3f} "
+          f"agg_default={s.agg_default_accuracy:.3f} additivity={s.additivity_accuracy:.3f} "
+          f"n_measures={s.n_measures} ({llm.spend_summary})")
     assert s.type_accuracy >= ta
     assert s.role_accuracy >= ra
+    # Aggregations were scored by nothing until 2026-12-25, which is how a price
+    # per unit got summed while every gold said avg/min/max. Both fixtures sit
+    # at 1.000 (measured 2026-12-25: fan_trap 4 measures, messy_mart 24, of
+    # which 5 are non-additive), so the floor is exact rather than slack -- a
+    # floor below the measurement is how the last one hid.
+    assert s.n_measures > 0, "no gold measures joined; the floor below would be vacuous"
+    # Only the costly direction is gated HERE. At the profile stage a count
+    # measure is legitimately not classified yet -- `orders.order_id` and
+    # `ord_hdr.ord_id` carry no aggregations until a later stage adds them, so
+    # agg_default sits at 0.750/0.958 by stage ordering, not by error, and
+    # `unclassified_measures` is what tells those apart. The exact floor on the
+    # finished layer is test_enrich's
+    # `test_no_measure_in_the_finished_layer_sums_a_rate`.
+    assert s.rate_called_additive == 0, (
+        "a rate scored as additive mints a metric that returns a confidently "
+        f"wrong number: {s.agg_default_confusions}")
 
 
 def test_no_egress_delta_within_tolerance(cassette_miss):
