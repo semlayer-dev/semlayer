@@ -454,6 +454,7 @@ credentials, or it does not happen.
 | `review_decisions` | every verdict and who stands behind it |
 | `propose_knowledge` | record something you said about your data. A note takes effect for you at once; a rule that would change a number becomes a proposal |
 | `annotate_from_docs` | read a handbook or data dictionary into your notes. Asks before any text goes to a model |
+| `promote_knowledge` | write your notes into the shared layer file, when you ask for that. Proposals go in still pending |
 | `save_layer` | write the layer into your project, so your team has it |
 | `export_layer` | a snapshot in another tool's format (`dbt` today) |
 
@@ -638,9 +639,15 @@ carries on. What happens next depends on whether it could change a number:
 
 It all goes in one file of yours, `~/.semlayer/annotations/<layer name>.yaml`,
 written as you speak. A new chat finds it again, and so does a newer copy of the
-layer. The layer file is never touched. It is the same file
+layer. Recording something never touches the layer file. It is the same file
 [`semlayer annotate --private`](annotate.md#a-layer-you-do-not-own) writes, and
 [`semlayer promote`](promote.md) hands it to the owner.
+
+If you can write to the shared file yourself, say "share my notes with the
+team". The agent calls `promote_knowledge`, which reports with `dry_run` what
+would go in, then writes it: notes take effect for everyone who reads that file,
+and proposals join it still pending. This is the one knowledge tool that changes
+the shared layer. It is refused on a set, whose tables belong to its members.
 
 `status` reports it as `overlay`: the path, how many `rows` it holds, how many
 `pending_proposals`, which ones the owner has `decided`, and `base_missing`,

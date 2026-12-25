@@ -47,6 +47,13 @@
                 "items": {"type": "string"},
                 "description": "Semantic-layer objects this CQ exercises (metric/table/hierarchy refs). Used for per-element consumer coverage."
               },
+              "knowledge": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {"enum": ["required_filter", "routing_avoid", "usage_note"]},
+                "description": "What a person has to have told the layer for this CQ to be answerable as intended, when the question does not say it."
+              },
               "notes": {"type": "string"},
               "trap": {"type": "string", "description": "For canary CQs: which failure mode wrong_sql embodies (fan_out, missing_required_filter, snapshot_overcount, current_row_scd_join, deprecated_table, wrong_grain_aggregate)."}
             }

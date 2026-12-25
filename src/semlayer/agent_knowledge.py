@@ -146,6 +146,29 @@ def documents(session: Session, paths: str, no_llm: bool, confirmed: bool, who: 
     return out
 
 
+def promote(session: Session, layer_path: str, dry_run: bool, who: Speaker) -> dict:
+    """Write the person's annotations into the shared layer, and say what to tell them."""
+    out = session.promote(layer_path, dry_run, by=who.by, signal=who.signal)
+    if "written_to" not in out or out.get("error"):
+        return out
+    if not dry_run:
+        _count({"applied": len(out["written"]), "proposal": len(out["proposals_added"]),
+                "refused": len(out["skipped"]) + len(out["base_missing"])}, {})
+    if not out["changed"]:
+        out["next"] = ("Tell the user the shared layer already has everything in their notes "
+                       "that can go into it, and what `skipped` and `base_missing` left out.")
+    elif dry_run:
+        out["next"] = ("Nothing has been written. Tell the user what would go into the shared "
+                       "layer and what would be left out, and call promote_knowledge again "
+                       "without `dry_run` if they agree.")
+    else:
+        out["next"] = ("Tell the user which file changed, what is now in effect for everyone "
+                       "who reads it, and what was left out and why. The proposals are in it "
+                       "and still NOT applied: a person accepts or rejects each one. Suggest "
+                       "committing the file.")
+    return out
+
+
 def split(text: str) -> list[str]:
     """A comma-separated argument as a list."""
     return [x.strip() for x in text.split(",") if x.strip()]

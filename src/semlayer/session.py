@@ -2009,6 +2009,69 @@ class Session:
         return self._annotating(write, by, signal,
                                 lambda why: {"written": False, "document": None, "error": why})
 
+    def promote(self, layer_path: str = "", dry_run: bool = False, by: str | None = None,
+                signal: str = "human") -> dict:
+        """Write this person's annotations into the shared layer file.
+
+        The one writer here that changes the shared layer with what somebody
+        noted. `layer_path` defaults to the file the session loaded. It is read
+        from disk again, so that what a colleague saved since is kept. From
+        then on the session answers from that file, as after `save_layer`.
+        Returns the promotion report with `changes`, `dry_run` and
+        `written_to`, or an `error`; nothing is written when there is one.
+        """
+        from semlayer.errors import SemlayerError
+
+        if self.base_doc is None:
+            return self.status()
+        target = Path(layer_path.strip()).expanduser() if layer_path.strip() else self.layer_path
+        if target is None:
+            return {"changed": False, "dry_run": dry_run, "written_to": None,
+                    "error": "this layer was not loaded from a file",
+                    "next": "Nothing was written. Ask the user which file holds the shared "
+                            "layer, and call again with `layer_path`."}
+        with self._overlay_lock:
+            try:
+                return self._promote_into(target, dry_run, by, signal)
+            except (SemlayerError, OSError) as e:
+                hint = getattr(e, "hint", None)
+                return {"changed": False, "dry_run": dry_run, "written_to": None,
+                        "error": str(e),
+                        "next": "Nothing was promoted. Tell the user what `error` says"
+                                + (f", and this: {hint}." if hint else ".")}
+
+    def _promote_into(self, target: Path, dry_run: bool, by: str | None, signal: str) -> dict:
+        import copy
+
+        from semlayer import overlay, promotion
+        from semlayer.errors import SpecError
+
+        doc = load_document(target)
+        if doc["semantic_layer"].get("members"):
+            raise SpecError(f"{target} is a hub: its tables belong to its member files",
+                            hint="load the member that holds the table, note it there, and "
+                                 "promote into that file")
+        path = self._overlay_file(self.base_doc or {})
+        if path is None or not path.is_file():
+            raise SpecError("there are no annotations to promote",
+                            hint="propose_knowledge records the first one")
+        notes = copy.deepcopy(overlay.load(path))
+        if not promotion.author_of(notes, None):
+            # signed as what they are: an agent standing in is not a person
+            name = self._writer(by, signal)
+            if name:
+                notes["semantic_annotations"]["author"] = {"by": name, "signal": signal}
+        done = promotion.run(doc, notes, None, str(target))
+        out = {**done.as_dict(), "dry_run": dry_run, "written_to": None}
+        if dry_run:
+            return out
+        if done.report.changed:
+            save_document(target, doc)
+            out["written_to"] = str(target)
+        self.load(target)
+        _mark_used(str(target))
+        return out
+
     def _writer(self, by: str | None, signal: str) -> str | None:
         """The name to sign with. An agent's is not remembered as the person's."""
         return by if signal == "agent" else self.who_decides(by)

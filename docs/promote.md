@@ -28,9 +28,9 @@ semlayer promote layer.yaml --from ana.yaml
 saved layer.yaml
 ```
 
-Or do it yourself on a branch of their repository and open a pull request: the
-diff is the notes, and the proposals waiting for an answer. Without `--from` it
-reads your own file for that layer.
+Or do it yourself, from a checkout of their repository, and
+[open a pull request](#as-a-pull-request). Without `--from` it reads your own
+file for that layer.
 
 It reads and writes files. No warehouse, no model.
 
@@ -53,6 +53,59 @@ semlayer review layer.yaml --answer "p-faffee39=accept"
 [Proposals in review](review.md#proposals) covers that side. The owner can
 answer before opening the pull request, so that one change carries the notes
 and the verdicts, or merge first and let the team see the proposals pending.
+
+## See what it changes
+
+`--diff` prints the difference by object after the report, in the form
+[`semlayer diff`](diff.md) uses. With `--dry-run` you read it before anything
+is written:
+
+```bash
+semlayer promote layer.yaml --from ana.yaml --dry-run --diff
+```
+
+## As a pull request
+
+```bash
+semlayer promote layer.yaml --pr --dry-run    # says what it would do
+semlayer promote layer.yaml --pr
+```
+
+```
+opened https://github.com/acme/warehouse/pull/42 from semlayer/promote-ana-20261224
+```
+
+It makes a branch named after the author and the day, commits the promoted layer
+to it, pushes it, and opens the pull request with [`gh`](https://cli.github.com).
+The pull request is against the branch you are on. It contains:
+
+- one commit, which changes the layer file and nothing else. Other files you
+  have modified or staged are left alone
+- the report as its description, and the diff too if you add `--diff`
+
+Your checkout stays on its branch, and the layer file in it does not change until
+you pull the merge.
+
+Without `gh`, or in a repository with no remote, it stops after the commit and
+prints the commands to run. If the push or `gh` fails, the branch is kept and the
+error says what is left to run.
+
+It refuses, and writes nothing, when:
+
+| | Why |
+|---|---|
+| The layer file has uncommitted changes | They would end up in the pull request. Commit or stash them first |
+| Your branch has commits that are not on the remote | The pull request would publish them. Push them first |
+| The layer is not tracked by git, or not in a repository | There is nothing to compare with |
+| A merge is in progress | Finish it first |
+| Today's branch for this author exists | Merge or delete that one first |
+
+## From a conversation
+
+"Share my notes with the team" makes your assistant call
+[`promote_knowledge`](mcp.md#telling-it-what-you-know), which does what `promote`
+does with your own file, to the layer file the session loaded or another copy
+you name. It can report first with `dry_run`. It does not open pull requests.
 
 ## After it is merged
 
@@ -84,8 +137,10 @@ match.
 |---|---|
 | `--from FILE` | The annotations. Default: your own file for this layer |
 | `--dry-run` | Print the report, write nothing |
+| `--diff` | Print what changes in the layer, object by object |
+| `--pr` | Commit to a branch of its own and open a pull request |
 | `--by NAME` | Used when the annotations name no author. Default: `git config user.name` |
-| `--json` | The report as one object |
+| `--json` | The report as one object, with `changes` as `diff --json` has them, and `pull_request` with `--pr` |
 
 ## Hubs
 

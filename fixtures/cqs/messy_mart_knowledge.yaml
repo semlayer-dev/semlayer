@@ -1,0 +1,86 @@
+# Questions over messy_mart that only a person's knowledge can settle, for
+# `python -m semlayer.benchmark --arms knowledge`. The knowledge is in
+# fixtures/annotations/. Hand-authored; expected_sql is reviewed truth, verified
+# against fixtures/build/messy_mart.duckdb.
+#
+# They are not in messy_mart.yaml because the published benchmark asks every
+# question in that file: a question added there changes what its table counts.
+cq_suite:
+  fixture: messy_mart
+  version: 1
+  questions:
+
+    - id: MMK-1
+      question: "How many orders were placed in the fiscal Q1 that began in 2024?"
+      complexity: simple
+      expected_kind: scalar
+      expected_sql:
+        duckdb: "SELECT count(*) FROM ord_hdr WHERE ord_dt >= DATE '2024-02-01' AND ord_dt < DATE '2024-05-01'"
+      wrong_sql:
+        duckdb: "SELECT count(*) FROM ord_hdr WHERE ord_dt >= DATE '2024-01-01' AND ord_dt < DATE '2024-04-01'"
+      knowledge: [usage_note]
+      references: [metrics.order_count, tables.ord_hdr]
+      notes: >
+        The fiscal year starts on February 1. Nothing in the warehouse says so: date_dim has
+        calendar quarters only. A count, so the cancelled-order rule (amounts only) does not apply.
+
+    - id: MMK-2
+      question: "What was total order revenue in the fiscal Q1 that began in 2024?"
+      complexity: complex
+      expected_kind: scalar
+      expected_sql:
+        duckdb: >
+          SELECT round(sum(tot_amt), 2) FROM ord_hdr
+          WHERE sts_cd != 'X' AND ord_dt >= DATE '2024-02-01' AND ord_dt < DATE '2024-05-01'
+      wrong_sql:
+        duckdb: >
+          SELECT round(sum(tot_amt), 2) FROM ord_hdr
+          WHERE ord_dt >= DATE '2024-02-01' AND ord_dt < DATE '2024-05-01'
+      knowledge: [required_filter, usage_note]
+      references: [metrics.total_order_revenue, tables.ord_hdr]
+      notes: "Needs both the fiscal calendar and the cancelled-order rule; either alone gives a wrong total."
+
+    - id: MMK-3
+      question: "What was total order revenue in the fiscal year that began in 2024?"
+      complexity: complex
+      expected_kind: scalar
+      expected_sql:
+        duckdb: >
+          SELECT round(sum(tot_amt), 2) FROM ord_hdr
+          WHERE sts_cd != 'X' AND ord_dt >= DATE '2024-02-01' AND ord_dt < DATE '2025-02-01'
+      wrong_sql:
+        duckdb: >
+          SELECT round(sum(tot_amt), 2) FROM ord_hdr
+          WHERE ord_dt >= DATE '2024-02-01' AND ord_dt < DATE '2025-02-01'
+      knowledge: [required_filter, usage_note]
+      references: [metrics.total_order_revenue, tables.ord_hdr]
+
+    - id: MMK-4
+      question: "How many stores did finance count as open in June 2023?"
+      complexity: simple
+      expected_kind: scalar
+      expected_sql:
+        duckdb: "SELECT count(*) FROM store_dim WHERE open_dt < DATE '2023-06-01'"
+      wrong_sql:
+        duckdb: "SELECT count(*) FROM store_dim WHERE open_dt < DATE '2023-07-01'"
+      knowledge: [usage_note]
+      references: [tables.store_dim]
+      notes: >
+        Finance counts a store from the first full month after open_dt, so the stores that opened
+        during June are not in June's count. No store opened on June 1.
+
+    - id: MMK-5
+      question: "What was monthly order revenue by store in 2024?"
+      complexity: complex
+      expected_kind: rows
+      expected_sql:
+        duckdb: >
+          SELECT date_trunc('month', ord_dt) AS m, store_id, round(sum(tot_amt), 2) AS revenue
+          FROM ord_hdr
+          WHERE sts_cd != 'X' AND ord_dt >= DATE '2024-01-01' AND ord_dt < DATE '2025-01-01'
+          GROUP BY 1, 2 ORDER BY 1, 2
+      knowledge: [required_filter, routing_avoid]
+      references: [metrics.total_order_revenue, tables.ord_hdr, tables.mth_cust_agg]
+      notes: >
+        The monthly summary, mth_cust_agg, has no store key. dly_sls_agg gives the same answer
+        as ord_hdr and already leaves cancelled orders out.
