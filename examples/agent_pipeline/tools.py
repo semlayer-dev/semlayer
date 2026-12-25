@@ -130,7 +130,8 @@ class McpTools:
 _SESSION_TOOLS = ("status", "discover_connections", "load_layer",
                   "infer", "cancel_infer", "context_for_question", "run_sql",
                   "review_questions", "review_question", "review_answer",
-                  "review_decisions", "save_layer", "export_layer")
+                  "review_decisions", "save_layer", "export_layer",
+                  "propose_knowledge", "annotate_from_docs")
 
 _SQL_KEYS = ("sql", "query", "statement")
 

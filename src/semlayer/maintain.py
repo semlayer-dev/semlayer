@@ -58,6 +58,7 @@ class MaintainResult:
                 "columns_added": self.merge.columns_added,
                 "columns_updated": self.merge.columns_updated, "orphaned": self.merge.orphaned,
                 "protected": self.merge.protected, "preserved": self.merge.preserved,
+                "authored": self.merge.authored,
                 "conflicts": self.merge.conflicts, "touched": self.merge.touched},
             "review_queue": {"before": self.queue_before, "after": self.queue_after,
                              "new": max(0, self.queue_after - self.queue_before)},

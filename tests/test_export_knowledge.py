@@ -207,7 +207,7 @@ def test_golds_render_as_they_did_before_the_bounds(path):
 
 
 def test_usage_notes_are_bounded():
-    lines = _table_header({"name": "t", "usage_notes": ["x" * 500] * 12})
+    lines = _table_header({"name": "t", "usage_notes": ["x" * 500] * 12}, "duckdb")
     rules = [ln.removeprefix("  rule: ") for ln in lines if ln.startswith("  rule: ")]
     assert [len(r) for r in rules] == [220] * 2 + [300] * 8
 
@@ -216,7 +216,8 @@ def test_access_filters_follow_required_filters():
     lines = _table_header({
         "name": "t", "grain": "g", "required_filters": [NOT_X],
         "access_filters": [{"user_attribute": "region", "expr": "r = 1"},
-                           {"user_attribute": "team", "expr": {"snowflake": "s", "duckdb": "d"}}]})
+                           {"user_attribute": "team", "expr": {"snowflake": "s", "duckdb": "d"}}]},
+                          "duckdb")
     assert "required_filter" in lines[1]
     assert lines[2:] == ["  access_filter: r = 1 (user_attribute: region)",
                          "  access_filter: d (user_attribute: team)", "  grain: g"]

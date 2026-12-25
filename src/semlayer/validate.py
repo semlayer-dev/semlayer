@@ -424,6 +424,19 @@ def validate_document(doc: dict) -> ValidationResult:
     return result
 
 
+def present(sl: dict) -> dict:
+    """The layer's body without what the warehouse no longer has.
+
+    An orphaned object stays in the layer as a record. To annotations written
+    about it, it is as missing as one that was never there.
+    """
+    def kept(objs: list[dict] | None) -> list[dict]:
+        return [o for o in objs or [] if o.get("lifecycle") != "orphaned"]
+
+    return {**sl, "metrics": kept(sl.get("metrics")),
+            "tables": [{**t, "columns": kept(t.get("columns"))} for t in kept(sl.get("tables"))]}
+
+
 def _base_missing(result: ValidationResult, ref: str) -> None:
     """Record, once, a reference the base no longer (or does not yet) have."""
     warning = f"base_missing: {ref}"
@@ -482,7 +495,7 @@ def validate_annotations(doc: dict, base: dict | None = None) -> ValidationResul
     _check_base(sa, base_sl, result)
     if base_sl.get("name") != sa["base"]["name"]:
         return result       # someone else's layer: every ref would be reported missing
-    c = _index(base_sl, result)
+    c = _index(present(base_sl), result)
     _check_annotation_refs(sa, c)
     _check_proposal_refs(c, proposals, in_layer=False)
     return result

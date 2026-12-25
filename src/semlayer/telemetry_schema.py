@@ -21,7 +21,7 @@ parks the rest rather than rejecting a batch it does not fully understand.
 
 from __future__ import annotations
 
-SCHEMA = 5
+SCHEMA = 6
 
 # (lower_bound, label), highest first. A value is labelled by the first bound
 # it reaches.
@@ -32,7 +32,7 @@ _COLUMN_BUCKETS = [(10000, "10000_plus"), (2001, "2001_10000"), (501, "501_2000"
 _SCHEMA_BUCKETS = [(6, "6_plus"), (2, "2_5"), (1, "1")]
 
 EVENTS = {"cli", "infer", "probe", "drift", "validate", "export", "mcp",
-          "init", "review", "lint", "telemetry", "annotate"}
+          "init", "review", "lint", "telemetry", "annotate", "promote"}
 CONNECTORS = {"snowflake", "bigquery", "postgres", "duckdb", "none"}
 OUTCOMES = {"ok", "error", "interrupted"}
 ERROR_CLASSES = {"connection", "auth", "permission", "llm", "timeout",
@@ -70,6 +70,9 @@ TOOLS = {"semantic_search", "get_domains", "get_tables", "table_detail",
          # that says somebody trusted this enough to correct it.
          "review_questions", "review_question", "review_answer",
          "review_decisions", "save_layer", "export_layer",
+         # Knowledge the layer did not have, from the person in the chat or
+         # from their documents.
+         "propose_knowledge", "annotate_from_docs",
          # Not a tool: the `setup` PROMPT, noted here because the field is
          # "which of our surfaces did this session use" and a prompt nobody
          # invokes is a prompt to delete. Without it we cannot tell whether
@@ -276,16 +279,50 @@ def _run_sql(v: object) -> dict[str, int] | None:
     Never the SQL, never an error message, never a table name, never a
     timestamp per call. Four integers is the whole field.
     """
+    return _counts(RUN_SQL_KEYS, v)
+
+
+def _counts(keys: tuple[str, ...], v: object) -> dict[str, int] | None:
+    """One capped count for each of `keys`, zeros included. Other keys are dropped."""
     if not isinstance(v, dict):
         return None
     out: dict[str, int] = {}
-    for k in RUN_SQL_KEYS:
+    for k in keys:
         x = v.get(k, 0)
         # bool is an int in Python and True would read as 1 silently.
         if isinstance(x, bool) or not isinstance(x, int) or x < 0:
             x = 0
         out[k] = min(x, _RUN_SQL_CAP)
     return out
+
+
+# Where a statement about the data ended: written to the document at once,
+# written and marked reviewed, recorded for a person to decide, or refused.
+# Always all four, for the reason `run_sql` gives.
+CELL_KEYS = ("applied", "reviewed", "proposal", "refused")
+
+# What kind of statement it was, in the words of `semlayer annotate`.
+STATEMENT_KINDS = ("note", "describe", "synonym", "hide", "filter", "deprecate", "route",
+                   "fk", "type", "query", "metric", "decode", "other")
+
+
+def _cells(v: object) -> dict[str, int] | None:
+    return _counts(CELL_KEYS, v)
+
+
+def _kinds(v: object) -> dict[str, int] | None:
+    """Statements per kind, without the zeros. A kind we do not have counts as `other`.
+
+    An agent supplies the kind, so an unknown one is text we did not write.
+    """
+    if not isinstance(v, dict):
+        return None
+    summed = dict.fromkeys(STATEMENT_KINDS, 0)
+    for k, x in v.items():
+        if isinstance(x, int) and not isinstance(x, bool) and x > 0:
+            summed[k if k in STATEMENT_KINDS else "other"] += x
+    counted = _counts(STATEMENT_KINDS, summed) or {}
+    return {k: n for k, n in counted.items() if n} or None
 
 
 def _stage_times(v: object) -> dict[str, int] | None:
@@ -354,6 +391,8 @@ FIELDS = {
     "host":        _host,
     "tools":       _tools,
     "run_sql":     _run_sql,
+    "cells":       _cells,
+    "kinds":       _kinds,
     "stages":      _stage_times,
     "probe":       _probe,
     "tables":      lambda v: _bucket(_TABLE_BUCKETS, v),

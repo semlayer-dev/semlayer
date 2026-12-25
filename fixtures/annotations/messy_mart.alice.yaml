@@ -1,0 +1,82 @@
+# One finance analyst's annotations over fixtures/golds/messy_mart.yaml.
+# Every kind of row the format allows is here once, and one table the
+# warehouse never had: annotations outlive the objects they are about.
+semantic_annotations:
+  spec_version: 0.7.0
+  base:
+    name: messy_mart
+  author:
+    by: alice
+    signal: human
+  tables:
+  - ref: ord_hdr
+    ai_context: Finance calls this the order book.
+    synonyms:
+    - order book
+    usage_notes:
+    - Finance closes the books on the 5th; the prior month is final after that.
+    - The fiscal year starts on February 1, so fiscal Q1 is February to April.
+    advisory_filters:
+    - expr: src_sys_id <> 'LEGACY'
+      reason: Migrated orders were entered by hand and their dates are approximate.
+    common_queries:
+    - question: Revenue by month, without cancelled orders
+      sql: SELECT date_trunc('month', ord_dt) AS month, sum(tot_amt) AS revenue FROM ord_hdr WHERE sts_cd
+        <> 'X' GROUP BY 1 ORDER BY 1
+    columns:
+    - ref: rep_id
+      description: The rep who owned the account when the order was placed.
+      ai_context: Reassigning an account does not rewrite this.
+      synonyms:
+      - account owner
+  - ref: store_dim
+    description: Physical stores. Online orders are booked to the store that shipped them.
+    usage_notes:
+    - Finance counts a store as open from the first full month after open_dt.
+    columns:
+    - ref: open_dt
+      description: First day of trading, not the lease date.
+  - ref: etl_log
+    hidden: true
+  - ref: cust_loyalty
+    usage_notes:
+    - Points expire after 18 months.
+  metrics:
+  - ref: total_order_revenue
+    synonyms:
+    - bookings
+    ai_context: Finance reports this in USD, at the rate on the order date.
+  routing:
+  - intent: month-end close
+    use:
+    - mth_cust_agg
+  proposals:
+  - id: p-fd7277a0
+    kind: required_filter
+    target: ord_hdr
+    value:
+      expr: sts_cd <> 'X'
+      enforcement: required
+      scope: measures
+    reason: Revenue never counts cancelled orders.
+    by: alice
+    signal: human
+    date: '2026-11-02'
+    status: pending
+    decided_by: null
+    decided: null
+  # already rejected in messy_mart.proposals.yaml: a claim made twice
+  - id: p-faffee39
+    kind: required_filter
+    target: ord_hdr
+    value:
+      expr: sts_cd <> 'P'
+      enforcement: required
+      scope: all
+    reason: Pending orders are not revenue.
+    by: alice
+    signal: human
+    date: '2026-11-02'
+    status: pending
+    decided_by: null
+    decided: null

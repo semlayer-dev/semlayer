@@ -34,9 +34,13 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from semlayer import env_file
 from semlayer.telemetry_schema import RUN_SQL_KEYS
+
+if TYPE_CHECKING:
+    from semlayer.context import ContextBundle
 
 
 def _query_outcome(out: dict) -> str:
@@ -1081,6 +1085,19 @@ class Cancelled(Exception):
     """Raised inside the pipeline's progress callback to stop a run."""
 
 
+def _documents(paths: list[str] | None) -> tuple[ContextBundle | None, str | None]:
+    """The documents at `paths`, or why they cannot be read."""
+    from semlayer.context import load_context
+    from semlayer.errors import SemlayerError
+
+    if not paths:
+        return None, None
+    try:
+        return load_context(paths), None
+    except (SemlayerError, OSError) as e:
+        return None, str(e)
+
+
 class InferJob:
     """One inference, running on a thread the tool call does not wait for.
 
@@ -1107,6 +1124,7 @@ class InferJob:
         self.error: str | None = None
         self.exception: BaseException | None = None
         self.doc: dict | None = None
+        self.context: ContextBundle | None = None    # documents to read alongside
         self.report: dict | None = None
         self.model: str | None = None
         self._cancel = threading.Event()
@@ -1235,7 +1253,19 @@ class Session:
     def __init__(self, connection: str | None = None) -> None:
         self.connection = connection
         self.layer_path: Path | None = None
-        self.doc: dict | None = None
+        # The layer as its file has it, and the same with this person's
+        # annotations laid over it. `doc` hands out the second and nothing
+        # ever saves it. Kept as one tuple, so that a reader on another
+        # thread never pairs one layer with another's annotations.
+        self._loaded: tuple[dict | None, dict | None] = (None, None)
+        # Another annotations file than the one kept under the layer's name.
+        self.overlay_path: Path | None = None
+        self._overlay: dict | None = None
+        self._overlay_error: str | None = None
+        # One for writers of the annotations file, which may hold it while a
+        # model reads documents, and one for swapping what is loaded.
+        self._overlay_lock = threading.Lock()
+        self._swap = threading.RLock()
         # Reserved for the infer tool: the question the user asked before the
         # layer existed, so the status payload can remind the agent to answer
         # it once the job finishes. Always null in this build, and in the
@@ -1304,6 +1334,59 @@ class Session:
         s = cls()
         s.doc = layer
         return s
+
+    @property
+    def doc(self) -> dict | None:
+        """The layer questions are answered from: the shared one, plus this person's notes.
+
+        A view to read. Private content in it is marked as `overlay` describes.
+        Without annotations it is the layer itself.
+        """
+        return self._loaded[1]
+
+    @doc.setter
+    def doc(self, doc: dict | None) -> None:
+        with self._swap:
+            self._compose(doc)
+
+    def _refresh(self) -> None:
+        """Lay the annotations over the layer again, whichever layer is loaded by now."""
+        with self._swap:
+            self._compose(self._loaded[0])
+
+    @property
+    def base_doc(self) -> dict | None:
+        """The shared layer alone: what is reviewed, exported and written to disk."""
+        return self._loaded[0]
+
+    def _overlay_file(self, base: dict) -> Path | None:
+        from semlayer import overlay
+
+        if self.overlay_path is not None:
+            return self.overlay_path
+        name = (base.get("semantic_layer") or {}).get("name")
+        return overlay.default_path(name) if isinstance(name, str) and name else None
+
+    def _compose(self, base: dict | None) -> None:
+        """Take `base` as the layer, with whatever annotations this machine has for it.
+
+        Annotations that cannot be used never cost anybody the layer: it is
+        served without them, and `overlay_status` says why.
+        """
+        from semlayer import overlay
+        from semlayer.errors import SemlayerError
+
+        found, error, view = None, None, base
+        path = self._overlay_file(base) if base is not None else None
+        if base is not None and path is not None:
+            try:
+                if path.is_file():
+                    found = overlay.load_for(base, path)
+                    view = overlay.compose(base, found)[0]
+            except (SemlayerError, OSError) as e:
+                found, error, view = None, str(e), base
+        self._overlay, self._overlay_error = found, error
+        self._loaded = (base, view)
 
     @property
     def state(self) -> str:
@@ -1481,7 +1564,7 @@ class Session:
     def start_infer(self, connection: str | None = None, *,
                     question: str | None = None, scope: str | None = None,
                     wait_seconds: float = INFER_WAIT_DEFAULT_S,
-                    use_llm: bool = True) -> dict:
+                    use_llm: bool = True, context: list[str] | None = None) -> dict:
         """Build a layer for `connection`, waiting only a little for it.
 
         The wait is the whole design. A DuckDB file with no LLM finishes in
@@ -1494,6 +1577,9 @@ class Session:
         `question` is what the user actually asked. It is kept so that the
         status payload can remind the agent to answer it once the layer
         exists, rather than relying on the agent to remember across turns.
+
+        `context` is paths to documents, read as `infer --context` reads them.
+        One that cannot be read stops the run before it starts.
         """
         if self.job is not None and self.job.running:
             out = self.status()
@@ -1519,8 +1605,12 @@ class Session:
             out["error"] = ("no connection to infer from: pass one, or ask the "
                             "user which of `connections` to model")
             return out
+        bundle, unread = _documents(context)
+        if unread:
+            return {**self.status(), "error": unread}
         job = InferJob(target, question, scope,
                        with_llm=use_llm and self._api_key() is not None)
+        job.context = bundle
         self.job = job
         job.thread = threading.Thread(
             target=self._run_infer, args=(job, use_llm), daemon=True,
@@ -1605,7 +1695,7 @@ class Session:
         schema = {x.strip() for x in (job.scope or "").split(",") if x.strip()} or None
         options = InferOptions(schema=schema,
                                name=document_name(None, schema, source))
-        doc, report = infer_with_report(source, llm=llm, options=options,
+        doc, report = infer_with_report(source, llm=llm, options=options, context=job.context,
                                         progress=job.progress)
         job.report = report
         return doc
@@ -1660,6 +1750,8 @@ class Session:
                 "outcome": {"done": "ok", "cancelled": "interrupted"}.get(
                     job.state, "error"),
                 "llm": "anthropic" if job.model not in (None, "none/heuristic") else "none",
+                # the session's own, sent once with its event at exit
+                "cells": None, "kinds": None,
             }
             if tables:
                 props["tables"] = len(tables)
@@ -1834,7 +1926,8 @@ class Session:
         """
         from semlayer import agent_review
 
-        if self.doc is None:
+        doc = self.base_doc
+        if doc is None:
             return self.status()
         refusal = self._refuse_on_a_set("recorded")
         if refusal is not None:
@@ -1842,12 +1935,14 @@ class Session:
         name = by
         if decided_by == "person":
             name = self.who_decides(by)
-        out = agent_review.answer(self.doc, key, verdict, decided_by,
+        out = agent_review.answer(doc, key, verdict, decided_by,
                                   by=name, exclude=exclude, note=note, say=say)
         kept = out.get("recorded") or out.get("note_recorded") or out.get("said_on")
+        if kept:
+            self._refresh()
         if kept and self.layer_path:
             try:
-                save_document(self.layer_path, self.doc)
+                save_document(self.layer_path, doc)
                 out["written_to"] = str(self.layer_path)
             except OSError as e:
                 # The verdict IS in effect for this session; say plainly that
@@ -1855,6 +1950,143 @@ class Session:
                 out["warning"] = (f"recorded in this session but NOT saved: "
                                   f"{e}. Tell the user it will be lost when "
                                   "this server restarts.")
+        return out
+
+    # --- what this person knows, and does not own the layer to say ----------
+
+    def propose(self, kind: str, target: str, value: object = None, reason: str = "",
+                evidence: list[str] | None = None, by: str | None = None,
+                signal: str = "human") -> dict:
+        """Record one statement in this person's annotations, and write it through.
+
+        `kind` is one of `knowledge.KINDS` and `value` its fields
+        (`knowledge.FIELDS`). A note, a name or an advisory filter takes effect
+        in this session at once. A claim that would change a number is recorded
+        as a proposal and applied to nothing. The shared layer is never
+        written. Returns the statement's result: `written`, `kind`, `cell`,
+        `where`, `reason`, `document`, and `proposals` when there are any.
+        """
+        from semlayer.knowledge import Signer, refused, state
+
+        def write(tg) -> dict:
+            tg.evidence = list(evidence or [])
+            return state(tg, kind, target, value, reason, Signer(self._writer(by, signal), signal))
+
+        return self._annotating(write, by, signal,
+                                lambda why: refused(kind, target, why))
+
+    def annotate_docs(self, paths: list[str], no_llm: bool = False, llm=None,
+                      by: str | None = None, signal: str = "human") -> dict:
+        """Read documents into this person's annotations, and write them through.
+
+        Without `no_llm`, sections of the documents go to the model: `llm`, or
+        the provider the environment has a key for. With no key only the
+        deterministic pass runs, and `used_llm` says so. Returns the annotate
+        report with `document` and `used_llm`, or an `error`.
+        """
+        from semlayer.annotate import annotate_private
+        from semlayer.context import load_context
+        from semlayer.errors import SemlayerError
+        from semlayer.knowledge import Signer
+
+        if self.base_doc is None:
+            return self.status()
+        try:
+            bundle = load_context(list(paths))
+        except (SemlayerError, OSError) as e:
+            return {"written": False, "document": None, "error": str(e)}
+        model = None if no_llm else (llm or self._provider())
+
+        def write(tg) -> dict:
+            try:
+                report = annotate_private(tg, bundle, model,
+                                          Signer(self._writer(by, signal), signal))
+            except SemlayerError as e:
+                return {"written": False, "document": None, "error": str(e)}
+            return {**report.as_dict(), "kinds": report.kinds, "used_llm": model is not None,
+                    "document": tg.path if report.written else None}
+
+        return self._annotating(write, by, signal,
+                                lambda why: {"written": False, "document": None, "error": why})
+
+    def _writer(self, by: str | None, signal: str) -> str | None:
+        """The name to sign with. An agent's is not remembered as the person's."""
+        return by if signal == "agent" else self.who_decides(by)
+
+    def _annotating(self, write: Callable, by: str | None, signal: str,
+                    refuse: Callable[[str], dict]) -> dict:
+        """Run `write` on this layer's annotations, then save them and lay them over again.
+
+        The file is read afresh each time: a terminal may have written to it
+        since this session last looked, and writing back an older copy would
+        lose that.
+        """
+        from semlayer import overlay
+        from semlayer.errors import SemlayerError
+        from semlayer.knowledge import Target
+
+        base = self.base_doc
+        if base is None:
+            return self.status()
+        path = self._overlay_file(base)
+        if path is None:
+            return refuse("this layer has no name, so annotations cannot be attached to it")
+        with self._overlay_lock:
+            try:
+                found = overlay.open_for(base, path, self._writer(by, signal), signal)
+            except (SemlayerError, OSError) as e:
+                return refuse(str(e))
+            out = write(Target.overlay(found, str(path), base))
+            if not out.get("written"):
+                return out
+            try:
+                overlay.save(path, found)
+            except OSError as e:
+                return refuse(f"nothing was recorded: {path} could not be written ({e})")
+            self._refresh()
+        return out
+
+    def pending_proposals(self, table: str | None = None) -> list[dict]:
+        """Proposals nobody has ruled on, in the layer and in this person's annotations.
+
+        `held_in` says which. With `table`, only those about that table. Over a
+        set, proposals inside member files are not among them.
+        """
+        from semlayer import overlay
+
+        base = self.base_doc
+        return overlay.pending(self._overlay, base, table) if base is not None else []
+
+    def overlay_status(self) -> dict:
+        """What this person's annotations hold, and how they fit the layer as it is now.
+
+        `exists` is False when there is no file yet; `path` is then where the
+        first one would go. `error` says why a file that exists is not in use.
+        """
+        from semlayer import overlay
+
+        self._refresh()             # a terminal may have written to the file since
+        base = self.base_doc
+        out: dict = {"path": None, "exists": False, "error": None, "author": None, "rows": 0,
+                     "pending_proposals": 0, "decided": [], "base_missing": [], "demoted": [],
+                     "dropped": [], "members_not_included": False}
+        path = self._overlay_file(base) if base is not None else None
+        if base is None or path is None:
+            return out
+        sl = base["semantic_layer"]
+        out.update(path=str(path), exists=path.is_file(), error=self._overlay_error,
+                   members_not_included=bool(sl.get("members")),
+                   pending_proposals=len(self.pending_proposals()))
+        if self._overlay is None:
+            return out
+        told = ((self.doc or {}).get("semantic_layer") or {}).get("_private") or {}
+        out.update(
+            author=self._overlay["semantic_annotations"].get("author"),
+            rows=overlay.rows(self._overlay),
+            decided=[{key: p.get(key) for key in
+                      ("id", "kind", "target", "status", "decided_by", "decided", "note")}
+                     for p in overlay.decided(self._overlay, base)],
+            **{key: list(told.get(key) or []) for key in ("base_missing", "demoted", "dropped")})
         return out
 
     def save_layer(self, path: str) -> dict:
@@ -1872,7 +2104,7 @@ class Session:
             return refusal
         target = Path(path).expanduser()
         try:
-            save_document(target, self.doc)
+            save_document(target, self.base_doc or {})
         except OSError as e:
             return {"saved": False, "error": f"{type(e).__name__}: {e}",
                     "next": ("Tell the user the path could not be written and "
@@ -1913,7 +2145,7 @@ class Session:
                              "built.")}
         from semlayer.export.dbt import export_dbt
 
-        payload, losses = export_dbt(self.doc)
+        payload, losses = export_dbt(self.base_doc or {})
         out_path = Path(path).expanduser()
         try:
             import yaml
@@ -2011,11 +2243,13 @@ class Session:
         do instead of handed an error. That is the whole contract: a tool call
         never dead-ends.
         """
+        overlay = self._overlay_summary()       # first: it reads the file again
         payload = {
             "state": self.state,
             "connection": self.connection,
             "job": self.job.as_dict() if self.job is not None else None,
             "layer": self._layer(),
+            "overlay": overlay,
             "layers": visible_layers(),
             "connections": discover(),
             "supported": supported(),
@@ -2027,6 +2261,11 @@ class Session:
         }
         payload["next"] = next_step(payload)
         return payload
+
+    def _overlay_summary(self) -> dict | None:
+        """The annotations in use, or None when this person has none for this layer."""
+        out = self.overlay_status()
+        return out if out["exists"] else None
 
     def _layer(self) -> dict | None:
         """What is loaded: size, provenance, and how much of it nobody has read."""
@@ -2049,6 +2288,9 @@ class Session:
             # `model: "none/heuristic"` is us saying it, not them reading it.
             "built_without_model": built_without_model(self.doc),
             "undecided_review_items": self._undecided(),
+            # the layer's and this person's own; over a set, only the hub's
+            "pending_proposals": len(self.pending_proposals()),
+            **({"members_not_included": True} if sl.get("members") else {}),
         }
 
     def _undecided(self) -> int | None:
@@ -2061,7 +2303,7 @@ class Session:
         """
         from semlayer.review import collect
         try:
-            return len(collect(self.doc or {}))
+            return len(collect(self.base_doc or {}))
         except Exception:
             return None
 

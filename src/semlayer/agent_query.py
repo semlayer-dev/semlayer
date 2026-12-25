@@ -135,9 +135,48 @@ def tables_in(sql: str, dialect: str = "duckdb") -> list[str]:
     return out
 
 
-def _question_tables(question) -> set[str]:
+# What to do with something the user says, which is not to ask for it after
+# every answer: an offer that is always made is one nobody reads.
+RECORD = "If the user states a fact about the data, record it with propose_knowledge."
+
+_PROPOSED = (" An open claim of kind `proposal` is a change somebody suggested and nobody has "
+             "accepted. It is NOT applied: say what the figure still includes or leaves out "
+             "because of it, and that it is waiting for review.")
+
+
+def caveat(claims: list[dict]) -> str:
+    """What to say about suggested changes, when any bear on the answer."""
+    return _PROPOSED if any(c["kind"] == "proposal" for c in claims) else ""
+
+
+def with_proposals(doc: dict, pending: list[dict]) -> dict:
+    """The document with exactly these proposals pending, wherever they are kept.
+
+    A person's own proposals live outside the layer, and an answer over the
+    table has to mention them as it mentions the layer's.
+    """
+    sl = doc["semantic_layer"]
+    held = [p for p in sl.get("proposals") or [] if p["status"] != "pending"]
+    if not pending:
+        return doc
+    return {**doc, "semantic_layer": {**sl, "proposals": [*held, *pending]}}
+
+
+def _question_tables(question, doc: dict) -> set[str]:
     """Every table one review question touches, lowercased."""
+    if question.proposal:
+        from semlayer.knowledge import tables_of
+        return {t.lower() for t in tables_of(doc, question.proposal)}
     return {(it.table or "").lower() for it in question.items if it.table}
+
+
+def _held(proposal: dict | None) -> dict:
+    """Which file a proposal is waiting in, and who can answer it there."""
+    where = (proposal or {}).get("held_in")
+    if where == "annotations":
+        return {"held_in": where, "on_accept": "nothing yet: the layer's owner decides it, once "
+                                               "`semlayer promote` has handed it to them"}
+    return {"held_in": where} if where else {}
 
 
 def open_questions(doc: dict, tables: list[str] | None = None) -> list[dict]:
@@ -147,14 +186,16 @@ def open_questions(doc: dict, tables: list[str] | None = None) -> list[dict]:
     claim in words, what the engine saw, and whether accepting it would
     CHANGE anything -- a decode guess that a metric's filter depends on is a
     different kind of uncertainty from a type label nobody has blessed.
+    Changes somebody has proposed come first.
     """
     from semlayer import review
 
     asked, _ = review.group(review.collect(doc), doc)
+    asked = sorted(asked, key=lambda q: q.kind != "proposal")
     wanted = {t.lower() for t in tables} if tables else None
     out = []
     for q in asked:
-        if wanted is not None and not (_question_tables(q) & wanted):
+        if wanted is not None and not (_question_tables(q, doc) & wanted):
             continue
         out.append({
             "key": q.key,
@@ -166,6 +207,7 @@ def open_questions(doc: dict, tables: list[str] | None = None) -> list[dict]:
             "gates_behaviour": q.kind in review.GATING_KINDS,
             "on_accept": q.on_accept,
             "decided_by": "nobody",
+            **_held(q.proposal),
         })
     return out
 
@@ -209,16 +251,16 @@ def context_for_question(doc: dict, question: str) -> dict:
     from semlayer.cq.answer import _select_tables, semantic_context
 
     detailed, _index = _select_tables(doc, question)
+    asked = open_questions(doc, detailed)
     return {
         "question": question,
         "tables": detailed,
         "context": semantic_context(doc, question),
-        "open_questions": open_questions(doc, detailed),
+        "open_questions": asked,
         "next": ("Write ONE SELECT from the context above, apply every "
                  "required filter it names, call check_sql on it, fix what "
                  "check_sql reports, then run_sql. Answer the user first and "
-                 "put the assumptions under the answer, offering to record "
-                 "a correction."),
+                 "put the assumptions under the answer. " + RECORD + caveat(asked)),
     }
 
 
@@ -463,7 +505,8 @@ def run(doc: dict, source, sql: str, *, dialect: str = "duckdb",
         out["warnings"] = render_findings(lint)
     out["next"] = ("Answer the user in words FIRST, from these rows. Then put "
                    "the assumptions under the answer, each as the claim it "
-                   "rests on, and offer to record a correction in one word. "
+                   "rests on. If the user confirms or corrects one, record that with "
+                   "review_answer. " + RECORD + caveat(out["assumptions"]) + " "
                    + ("Say that the rows were truncated at the cap. "
                       if truncated else "")
                    + ("Repeat the warnings: they are about whether the number "

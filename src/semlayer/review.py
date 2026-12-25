@@ -14,6 +14,8 @@ Item kinds:
 - seam_edge: a cross-document relationship in a hub below the threshold
 - same_entity: two members' tables found to hold one entity, with no
   canonical copy decided (neither certified, same key set)
+- proposal: a change somebody suggested (SPEC.md 2.14). The one kind the
+  engine did not raise: accepting it writes the value onto its target
 
 Metric-tier items are queued by CLAIM KIND, never by a confidence threshold:
 metric confidences are rule constants, not measured rates (docs/metrics.md).
@@ -242,7 +244,7 @@ def _verdict(obj: dict, verdict: str, what: str, consequence: str | None = None)
 # is gone, so the verdict carries its key -- only when something was said,
 # which leaves every other verdict line as it always read.
 _SAID_KEY: str | None = None
-_SAID_KEY_RE = re.compile(r" \[(q-[0-9a-f]{8})\]$")
+_SAID_KEY_RE = re.compile(r" \[([pq]-[0-9a-f]{8})\]$")
 
 
 def _surfaced(doc: dict) -> list[dict]:
@@ -304,6 +306,7 @@ GATING_KINDS = frozenset({
     "discovered_filter",    # a rule that changes what a metric counts
     "conflict",             # two signals disagreeing, unresolved
     "same_entity",          # whether two columns are the same thing
+    "proposal",             # somebody else's claim: a filter, a type, a join
 })
 
 
@@ -336,7 +339,48 @@ def collect(doc: dict) -> list[ReviewItem]:
     items += _metric_items(doc["semantic_layer"])
     items += _inventory_items(doc["semantic_layer"])
     items += _seam_items(doc["semantic_layer"])
+    items += _proposal_items(doc)
     return items
+
+
+def proposal_words(p: dict) -> str:
+    """What a proposal claims, as a sentence about its target."""
+    v = p["value"]
+    if p["kind"] == "metric":
+        parts = [f"{key} {v[key]}" for key in
+                 ("measure", "agg", "numerator", "denominator", "expr", "filter") if v.get(key)]
+        return f"is a new {v['type']} metric" + (f": {', '.join(parts)}" if parts else "")
+    if p["kind"] == "required_filter":
+        must = "must apply" if v["enforcement"] == "required" else "should apply or mention"
+        return f"every query on this table {must} {v['expr']}"
+    if p["kind"] == "column_type":
+        return describe_column(v["semantic_type"], v["entity_role"])
+    if p["kind"] == "table_type":
+        return describe_table(v["table_type"])
+    return {
+        "deprecation": "is out of use, replaced by {replacement}",
+        "foreign_key": "is a key into {references} (foreign key)",
+        "description": "is described as: {text}",
+        "routing_avoid": "should be avoided for {intent}: {reason}",
+        "enum_decode": "the value {value} means {meaning}",
+    }[p["kind"]].format(**v)
+
+
+def _proposal_items(doc: dict) -> list[ReviewItem]:
+    """One item per pending proposal. Their targets keep whatever standing they have."""
+    from semlayer.knowledge import tables_of
+
+    out = []
+    for p in doc["semantic_layer"].get("proposals") or []:
+        if p["status"] != "pending":
+            continue
+        # a new derived metric reads no table of its own, so it has none to name
+        table = next(iter(tables_of(doc, p)), "")
+        checks = "; ".join(c["check"] + (f" ({c['detail']})" if c.get("detail") else "")
+                           + f": {c['result']}" for c in p.get("checks") or [])
+        out.append(ReviewItem("proposal", table, None, f"{p['target']}: {proposal_words(p)}",
+                              checks, ref=f"proposals.{p['id']}"))
+    return out
 
 
 def _owner(table: str) -> str:
@@ -373,7 +417,8 @@ def _seam_items(sl: dict) -> list[ReviewItem]:
 def for_hub(items: list[ReviewItem], hub_name: str) -> list[ReviewItem]:
     """A hub's queue: its own tables and the seam. Members review their own files."""
     return [i for i in items
-            if i.kind in ("seam_edge", "same_entity") or _owner(i.table) == hub_name]
+            if i.kind in ("seam_edge", "same_entity", "proposal")
+            or _owner(i.table) == hub_name]
 
 
 def _modelled(sl: dict) -> list[dict]:
@@ -695,7 +740,55 @@ def _resolve_ref(sl: dict, ref: str) -> dict | None:
         return next((m for m in sl.get("metrics", []) if m["name"] == name), None)
     if kind == "aggregate_tables":
         return next((a for a in sl.get("aggregate_tables", []) if a["table"] == name), None)
+    if kind == "proposals":
+        return next((p for p in sl.get("proposals") or [] if p["id"] == name), None)
     return None
+
+
+def _apply_proposal(sl: dict, p: dict, verdict: str) -> None:
+    """Accept writes the value onto its target; either verdict closes the proposal.
+
+    The proposal itself stays, so the same claim made again is recognised.
+    """
+    from semlayer.errors import SpecError
+    from semlayer.knowledge import accept_proposal
+
+    if _SIGNAL == "agent":
+        raise SpecError(f"proposal {p['id']}: {_PROPOSAL_AGENT}")
+    if verdict not in ("accept", "reject"):
+        raise SpecError(f"proposal {p['id']}: accept or reject it")
+    if verdict == "accept":
+        done = accept_proposal({"semantic_layer": sl}, p, _AUTHOR, _SIGNAL)
+        if done["cell"] == "refused":
+            raise SpecError(f"proposal {p['id']} cannot be accepted: {done['reason']}")
+    p["status"] = _VERDICT_WORD[verdict]
+    p["decided_by"] = _AUTHOR
+    p["decided"] = _dt.date.today().isoformat()
+
+
+_PROPOSAL_AGENT = "a person decides it; an agent may leave a note, or --say what it knows"
+
+
+def check_proposal(doc: dict, q: Question, verdict: str, signal: str = "human") -> str | None:
+    """Why this verdict cannot be given on a proposal question, or None. Changes nothing.
+
+    Asked before any verdict is applied: a claim that held when it was made
+    may not hold now, and a run of verdicts should fail before its first one
+    is written.
+    """
+    if q.kind != "proposal":
+        return None
+    if signal == "agent":
+        return _PROPOSAL_AGENT
+    if verdict != "accept":
+        return None
+    from semlayer.knowledge import why_not_accept
+
+    p = _resolve_ref(doc["semantic_layer"], q.items[0].ref or "")
+    why = why_not_accept(doc, p) if p else "it is not in this document"
+    if why and p and doc["semantic_layer"].get("members"):
+        why += "; a proposal about a member's table is accepted in that member's file"
+    return f"it cannot be accepted: {why}" if why else None
 
 
 _REF_APPLIERS = {
@@ -704,6 +797,7 @@ _REF_APPLIERS = {
     "discovered_filter": _apply_discovered_filter,
     "metric_plausibility": _apply_metric_plausibility,
     "aggregate_mapping": _apply_aggregate_mapping,
+    "proposal": _apply_proposal,
 }
 
 
@@ -759,6 +853,7 @@ class Decision:
     signal: str = "human"  # human | agent
     question: str | None = None                      # its key, when something was said on it
     said: list[str] = field(default_factory=list)    # what `review --say` recorded, verbatim
+    proposed_by: str | None = None                   # whose proposal it was, when it was one
 
 
 _LEGACY_WHAT = "(claim not recorded: written before verdicts carried their claim)"
@@ -777,16 +872,29 @@ def _parse_detail(detail: str) -> tuple[str, str]:
 
 
 def _human_entries(obj: dict, where: str) -> list[Decision]:
+    from semlayer.knowledge import PROPOSAL_DETAIL_RE
+
     out = []
     for p in obj.get("provenance") or []:
         detail = p.get("detail", "")
         if p.get("signal") not in ("human", "agent") or detail.startswith(_SAY_DETAIL):
             continue        # words are not a verdict; they are read from review_notes
+        if PROPOSAL_DETAIL_RE.match(detail):
+            continue        # the proposal holds the verdict, and is read below
         cites = _SAID_KEY_RE.search(detail)
         verdict, what = _parse_detail(detail[:cites.start()] if cites else detail)
         out.append(Decision(verdict, where, what, p.get("date"), p.get("by"),
                             p.get("signal", "human"), cites.group(1) if cites else None))
     return out
+
+
+def _proposal_decisions(doc: dict) -> list[Decision]:
+    said = {n["question"] for n in _surfaced(doc)}
+    return [Decision(p["status"], p["target"],
+                     f"{proposal_words(p)} (proposal {p['id']} by {p['by']})",
+                     p.get("decided"), p.get("decided_by"),
+                     question=p["id"] if p["id"] in said else None, proposed_by=p["by"])
+            for p in doc["semantic_layer"].get("proposals") or [] if p["status"] != "pending"]
 
 
 def decisions(doc: dict) -> list[Decision]:
@@ -804,6 +912,7 @@ def decisions(doc: dict) -> list[Decision]:
     for r in sl.get("relationships", []) or []:
         crosses = _owner(r["from"]["table"]) != _owner(r["to"]["table"])
         out += _human_entries(r, f"{'seam' if crosses else 'relationships'}.{r.get('name', '')}")
+    out += _proposal_decisions(doc)
     for d in out:
         if d.question:
             d.said = [n["note"] for n in _surfaced(doc) if n["question"] == d.question]
@@ -880,6 +989,8 @@ _CONSEQUENCE = {
     "seam_edge": ("the join is kept across refreshes", "the join is deprecated and not traversed"),
     "same_entity": ("the two tables are recorded as one entity",
                     "the pair is deprecated; they are not the same entity"),
+    "proposal": ("the value is written onto its target",
+                 "nothing is written; the proposal stays on record as rejected"),
 }
 
 
@@ -899,6 +1010,7 @@ class Question:
     decidable: bool = True    # False: shown, but a verdict would change nothing
     n: int = 0
     notes: list[dict] = field(default_factory=list)
+    proposal: dict | None = None        # the whole proposal, on a question that asks about one
 
     @property
     def objects(self) -> list[str]:
@@ -912,10 +1024,13 @@ class Question:
             return "column" if self.items[0].column else "table"
         return {"metric_plausibility": "metric", "discovered_filter": "metric",
                 "aggregate_mapping": "aggregate table", "seam_edge": "join",
-                "same_entity": "pair", "inventory_only": "tier"}.get(self.kind, "object")
+                "same_entity": "pair", "inventory_only": "tier",
+                "proposal": "proposal"}.get(self.kind, "object")
 
     def distinct_names(self) -> list[str]:
         """What a person scans: the column names (or table stems), not 328 locations."""
+        if self.proposal:
+            return [self.proposal["target"]]
         if self.items[0].column:
             return sorted({i.column for i in self.items if i.column})
         return sorted({_stem(i.table) for i in self.items})
@@ -932,6 +1047,7 @@ class Question:
                         for i in self.items],
             "on_accept": self.on_accept, "on_reject": self.on_reject,
             "set_accepts": set_shape(self), "notes": self.notes,
+            **({"proposal": self.proposal} if self.proposal else {}),
         }
 
 
@@ -987,6 +1103,12 @@ def _classify(it: ReviewItem, tg: dict | None, raw: str, tables: dict) -> tuple:
                  "defined on the fact it rolls up")
         acc, rej = _CONSEQUENCE[it.kind]
         return _key(it.kind, tt), what, f"metric on {tt}", words, None, acc, rej
+    if it.kind == "proposal":
+        said = f"{tg['by']} proposed it on {tg['date']}"
+        if tg.get("reason"):
+            said += f": {tg['reason']}"
+        # its own id, which a second reading of the document cannot change
+        return tg["id"], it.claim, "", said, None, *_CONSEQUENCE[it.kind]
     acc, rej = _CONSEQUENCE.get(it.kind, ("marked reviewed", "claim removed"))
     return (_key(it.kind, it.location, it.claim), it.claim, raw, REASON_WORDS.get(norm, norm),
             None, acc, rej)
@@ -1022,7 +1144,8 @@ def group(items: list[ReviewItem], doc: dict) -> tuple[list[Question], list[Ques
         key, what, raw, words, conf, acc, rej = _classify(it, tg, raw, tables)
         q = asked.get(key)
         if q is None:
-            q = asked[key] = Question(key, it.kind, what, words, raw, conf, [], acc, rej)
+            q = asked[key] = Question(key, it.kind, what, words, raw, conf, [], acc, rej,
+                                      proposal=tg if it.kind == "proposal" else None)
         q.items.append(it)
     out = sorted(asked.values(), key=lambda q: -len(q.items))
     not_asked: list[Question] = []
@@ -1199,7 +1322,7 @@ def _covered(doc: dict, q: Question, exclude: set[str] | None) -> list[str]:
     if q.kind == "inventory_only":      # the item names one table to stand for its tier
         return _tier_tables(doc["semantic_layer"], q.items[0].ref or "")
     return list(dict.fromkeys(it.table for it in q.items
-                              if not (exclude and it.location in exclude)))
+                              if it.table and not (exclude and it.location in exclude)))
 
 
 def _places(doc: dict, q: Question, exclude: set[str] | None, hub: dict | None,
@@ -1287,7 +1410,7 @@ def apply_to_hub(hub: dict, item: ReviewItem, verdict: str) -> bool:
     to a member is not the hub's to settle: returns False, nothing changes.
     """
     hub_name = hub["semantic_layer"]["name"]
-    if item.ref is not None and item.ref.startswith("seam."):
+    if item.ref is not None and item.ref.startswith(("seam.", "proposals.")):
         apply(hub, item, verdict)
         return True
     if _owner(item.table) != hub_name:

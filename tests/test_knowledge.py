@@ -50,7 +50,7 @@ def _refused(r):
 def test_note(doc):
     r = k.note(doc, "ord_hdr", "  Books close\n on the 5th. ", "ana")
     assert r == {"written": True, "kind": "note", "cell": "applied", "where": "ord_hdr",
-                 "reason": None}
+                 "reason": None, "document": None}
     t = _table(doc, "ord_hdr")
     assert t["knowledge"]["usage_notes"][-1] == "Books close on the 5th."
     assert "lifecycle" not in t
@@ -61,9 +61,9 @@ def test_note(doc):
 
 
 def test_note_caps_and_refusals(doc):
-    r = k.note(doc, "dept_dim", "x" * 301)
-    assert r["written"] and "300" in r["reason"]
-    assert len(_table(doc, "dept_dim")["knowledge"]["usage_notes"][0]) == 300
+    r = k.note(doc, "dept_dim", "x" * 221)
+    assert r["written"] and "220" in r["reason"]
+    assert len(_table(doc, "dept_dim")["knowledge"]["usage_notes"][0]) == 220
     for i in range(9):
         assert k.note(doc, "dept_dim", f"n{i}")["written"]
     assert "limit" in _refused(k.note(doc, "dept_dim", "eleven"))
@@ -310,6 +310,7 @@ def test_cli_every_kind(layer, tmp_path, capsys):
         assert main(["annotate", str(layer), *args, "--by", "ana"]) == 0, args
         out = capsys.readouterr().out
         assert out.startswith(f"{cell}: {args[0]} on ") and out.count("\n") == 1
+        assert out.endswith(f" -> {layer}\n")
         result = validate_document(load_document(layer))
         assert result.ok, (args, result.errors)
     avoid = load_document(layer)["semantic_layer"]["repo_knowledge"]["routing"][-1]["avoid"]
@@ -322,7 +323,8 @@ def test_cli_json_and_by_in_either_position(layer, capsys, before):
     kind = ["note", "ord_ln", "x"]
     assert main(["annotate", str(layer), *(flags + kind if before else kind + flags)]) == 0
     assert json.loads(capsys.readouterr().out) == {
-        "written": True, "kind": "note", "cell": "applied", "where": "ord_ln", "reason": None}
+        "written": True, "kind": "note", "cell": "applied", "where": "ord_ln", "reason": None,
+        "document": str(layer)}
     assert _last(_table(load_document(layer), "ord_ln"))["by"] == "ana"
 
 

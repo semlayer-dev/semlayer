@@ -6,7 +6,8 @@ to scan the warehouse again.
 
 `semlayer annotate` writes into the layer file on disk. It opens no warehouse
 connection, and it changes the file in place, so the result is a diff you can
-read and commit.
+read and commit. If the file is not yours to change, the same commands write to
+[a file of your own](#a-layer-you-do-not-own).
 
 ## Documents
 
@@ -22,7 +23,7 @@ fill gaps, and never override what the layer already says with confidence.
 |---|---|---|
 | Dictionary rows (`.csv` / `.tsv`) | Column descriptions where there are none. A `type` or `semantic_type` column (below) | Same |
 | Claims a pattern can prove, in prose | Decodes (`X = Cancelled`) for values the data has, and ratios (`aov = orders.total / orders.cnt`) | Same |
-| Everything else in prose | Nothing | For each table the text names: a description if it has none, descriptions for its undescribed columns, and up to 10 usage notes of 300 characters each |
+| Everything else in prose | Nothing | For each table the text names: a description if it has none, descriptions for its undescribed columns, and up to 10 usage notes of 220 characters each |
 
 A dictionary row needs a description to be read at all, even when it also
 carries a type.
@@ -36,29 +37,31 @@ has reviewed the column, the layer stands and the disagreement is queued for
 [review](review.md). Other values, such as `VARCHAR(20)`, are listed in the
 report and not applied.
 
-**Sentences that would change an answer are reported, not written.** When the
-handbook says "exclude cancelled orders from revenue", the model returns it as
-a filter statement and the report prints it:
+**Sentences that would change an answer become proposals.** When the handbook
+says "exclude cancelled orders from revenue", the model returns it as a filter.
+It gets the checks a filter you typed would get, and if it passes it is added
+to the layer as a question for [review](review.md#proposals), with the sentence
+and the document's name. No query uses it until a person accepts it. The same
+goes for a deprecation, and for "do not use this table for that".
 
-```
-stated in the documents, not written (state the ones that hold with `semlayer annotate LAYER filter|deprecate|route`): 1
-  [filter] ord_hdr: Exclude cancelled orders from revenue.
-```
-
-You decide whether it holds, and state it with one of the commands below.
+What does not pass is printed with the reason, and is written nowhere: a filter
+on a column that does not exist, a replacement the layer does not have, a
+sentence that says to use a table for something. State the ones that hold
+yourself, with one of the commands below.
 
 | Option | |
 |---|---|
 | `--no-llm` | Only what the first two rows of the table above can do. Sends nothing to a model |
 | `--model ID` | As on `infer` |
 | `--no-llm-cache` | As on `infer` |
-| `--by NAME` | Recorded beside the document's name on what the model read |
+| `--by NAME` | Recorded beside the document's name on what the model read, and as the proposer. Default: `git config user.name` |
+| `--private [PATH]` | Write to your own file ([below](#a-layer-you-do-not-own)) |
 | `--json` | The report as one object |
 
 Without `--no-llm`, the matching sections of your documents are sent to your
 LLM provider, one call per table they name, along with that table's name and
-the names and SQL types of columns that need a description. No cell values are
-sent. Don't pass files containing secrets.
+its column names, with the SQL types of those that need a description. No cell
+values are sent. Don't pass files containing secrets.
 
 ## One statement
 
@@ -77,7 +80,7 @@ semlayer annotate layer.yaml query ord_hdr --question "Revenue by month" --sql r
 Each prints one line saying what happened:
 
 ```
-reviewed: filter on ord_hdr
+reviewed: filter on ord_hdr -> layer.yaml
 ```
 
 - **applied**: words and names. Nothing compiles from them, so the object's
@@ -85,19 +88,21 @@ reviewed: filter on ord_hdr
 - **reviewed**: a claim that joins, metrics or agents act on. The object is
   marked `reviewed`, as a [review](review.md) verdict would, and re-inference
   keeps it.
+- **proposal**: the claim is recorded as a question for the layer's owner.
+  Only a file of your own gets these; an owner's statement needs no permission.
 - **refused**: nothing was written, and the line says what would be accepted.
   The exit code is 1.
 
 | Statement | Writes | Outcome | Refuses |
 |---|---|---|---|
-| `note` | a usage note on the table | applied | an eleventh note. Longer than 300 characters is cut, and says so |
+| `note` | a usage note on the table | applied | an eleventh note. Longer than 220 characters is cut, and says so |
 | `describe` | the description | applied; **reviewed** when it replaces one, with the old text kept in provenance | |
 | `synonym` | other names | applied | |
 | `filter` | a required filter; advisory unless you pass `--required` | applied; **reviewed** with `--required` | anything but one true/false condition over that table's own columns: a subquery, another table, an unknown column, an aggregate |
 | `deprecate` | lifecycle, replacement and reason | reviewed | a replacement that does not exist, or is itself deprecated |
 | `route` | which tables answer an intent; replaces an entry with the same intent | reviewed | routing to a deprecated table |
 | `fk` | the key and the join. Any other join from that column is deprecated | reviewed | a column that does not exist on either side |
-| `type` | the semantic type and role, as `set` does in review | reviewed | words outside the spec vocabulary |
+| `type` | the semantic type and role, as `set` does in review; for a table, its type (`type ord_hdr fact`) | reviewed | words outside the spec vocabulary |
 | `query` | a verified question and its SQL | reviewed | SQL that is not one SELECT, does not read the table, or fails [`semlayer lint`](../README.md) with an error |
 
 Every write is recorded in provenance with the date and your name: `--by`, or
@@ -109,17 +114,58 @@ be retyped as a code.
 
 Saying the same thing twice writes nothing the second time.
 
-A [hub](sets.md) holds no tables of its own, so annotate the member file.
+A [hub](sets.md) holds no tables of its own, so annotate the member file, or
+keep private annotations over the hub.
 
-## What is not here yet
+Re-inference with `infer --into` keeps what you said. A field a person wrote is
+replaced only by another person's words for the same field; one an agent wrote,
+by an agent's or a person's; one from a document, by any of the three. A fresh
+guess replaces none of them. The merge report lists what was kept under
+"Preserved (authored)".
 
-- **Private annotations.** Everything above writes to the layer file, so it is
-  for someone who owns that file. Notes only you see, over a layer you can only
-  read, are coming.
-- **Proposals.** A claim you cannot write yourself, sent to the layer's owner as
-  a review question, is coming. So is turning the sentences a document reports
-  into those questions.
-- **Applied notes across re-inference.** `infer --into` keeps reviewed objects.
-  On a table that is not reviewed, it can replace applied notes, synonyms and
-  advisory filters when it writes that table's knowledge again. Read the diff
-  before you commit it.
+## A layer you do not own
+
+The finance team owns the layer and you can only read it. You still want your
+assistant to know that the books close on the 5th.
+
+```bash
+semlayer annotate layer.yaml note ord_hdr "Finance closes the books on the 5th." --private
+semlayer annotate layer.yaml filter ord_hdr --expr "sts_cd <> 'P'" --required --reason "Pending orders are not revenue." --private
+```
+
+```
+applied: note on ord_hdr -> /home/ana/.semlayer/annotations/messy_mart.yaml
+proposal: filter on ord_hdr -> /home/ana/.semlayer/annotations/messy_mart.yaml
+```
+
+The layer file is not touched. `--private` writes to
+`~/.semlayer/annotations/<layer name>.yaml` (or under `$SEMLAYER_HOME`); give it
+a path to use another file. If you have no write permission on the layer, it is
+assumed, and a line says so. Put it after the statement:
+`--private note ...` would read `note` as the path.
+
+Your file can add to the layer and never contradict it, so what a statement
+does depends on whether it could change somebody else's answer:
+
+| Statement | In your own file |
+|---|---|
+| `note`, `synonym`, `query` | applied, for you. A query is saved unverified |
+| `filter` | applied when advisory; a proposal with `--required` |
+| `describe` | applied where the layer has no description; otherwise a proposal. On a metric, a proposal |
+| `route --use` | applied, for you, and read before the layer's own routing |
+| `route --avoid`, `deprecate`, `fk`, `type` | a proposal |
+| `hide TABLE` | applied: the table is left out of your listings. Only in a file of your own |
+| `--context` documents | descriptions and notes are applied; decodes, ratios and types are proposals |
+
+A session that loads the layer reads your file with it and marks every line
+that is yours. The layer it saves or exports is the shared one, without them.
+
+If the layer gains a description where you had written one, the layer's is
+shown first and yours is kept as context. If a table or column you annotated is
+gone, or the layer marks it `orphaned`, your note stays in your file and is
+reported, not applied. Once the layer itself says what you wrote, your copy
+adds nothing and is not shown twice.
+
+`semlayer validate mine.yaml --base layer.yaml` checks the file against the
+layer it names. When the notes are worth sharing, [`promote`](promote.md) hands
+them to the owner.

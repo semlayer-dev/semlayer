@@ -22,7 +22,7 @@ import re
 from typing import TYPE_CHECKING, Annotated
 
 from semlayer import __version__
-from semlayer.session import Session
+from semlayer.session import Session, environment
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import Context
@@ -46,6 +46,17 @@ else:
 
 # ---------- pure query functions (unit-tested; MCP tools are thin wrappers) --
 
+def _shown(sl: dict) -> list[dict]:
+    """The tables to offer: all but those this reader asked to leave out."""
+    return [t for t in sl.get("tables", []) if not t.get("_private_hidden")]
+
+
+def _private(obj: dict) -> dict:
+    """The prose on an object that is this reader's own, by field."""
+    held = obj.get("_private") or {}
+    return {key: held[key] for key in ("description", "ai_context", "synonyms") if held.get(key)}
+
+
 def list_domains(doc: dict) -> list[dict]:
     """List warehouse domains (table groupings), or a single 'all' domain if none defined."""
     sl = doc["semantic_layer"]
@@ -57,7 +68,7 @@ def list_domains(doc: dict) -> list[dict]:
         # One pass over the tables: 41 members x 36,000 tables per call was
         # 58 ms at 15,000 tables and growing with both.
         counts: dict[str, int] = {}
-        for t in sl.get("tables", []):
+        for t in _shown(sl):
             owner = t["name"].split("/", 1)[0] if "/" in t["name"] else ""
             counts[owner] = counts.get(owner, 0) + 1
         for n in [sl.get("name", ""), *(m["name"] for m in sl["members"])]:
@@ -66,8 +77,9 @@ def list_domains(doc: dict) -> list[dict]:
                 out.append({"name": n, "tables": count,
                             "description": "hub" if n == sl.get("name", "") else "member document"})
     if not domains and not out:
-        return [{"name": "all", "tables": len(sl["tables"])}]
-    return out + [{"name": d["name"], "tables": len(d["tables"]),
+        return [{"name": "all", "tables": len(_shown(sl))}]
+    hidden = {t["name"] for t in sl["tables"] if t.get("_private_hidden")}
+    return out + [{"name": d["name"], "tables": len(set(d["tables"]) - hidden),
                    "description": d.get("description", "")} for d in domains]
 
 
@@ -83,12 +95,14 @@ def list_tables(doc: dict, domain: str | None = None) -> list[dict]:
         else:
             names = set(d["tables"]) if d else set()
     out = []
-    for t in sl["tables"]:
+    for t in _shown(sl):
         if names is not None and t["name"] not in names:
             continue
         entry = {"name": t["name"], "type": t.get("table_type", "unknown"),
                  "description": (t.get("description") or "")[:140],
                  "lifecycle": t.get("lifecycle", "inferred")}
+        if "description" in _private(t):
+            entry["description_private"] = True
         # how sure we are of `type` -- NOT a quality or canonical-ness score.
         # "which table should I use" is answered by lifecycle + route_intent.
         if t.get("confidence") is not None:
@@ -129,18 +143,26 @@ def _skipped_or_unknown(sl: dict, name: str) -> dict:
     return {"error": f"unknown table '{name}'"}
 
 
-def _knowledge_detail(knowledge: dict) -> dict:
+def _knowledge_detail(knowledge: dict, private: dict) -> dict:
     """The non-empty parts of a table's knowledge block, as `table_detail` keys.
 
     An unverified query looks exactly like a verified one apart from a flag,
     and an agent copying SQL reads the SQL. So the payload says in words that
     those entries are advisory (SPEC.md §2.9), and only when there is one.
+
+    `private` holds the entries that are this reader's own. They are marked,
+    and notes become objects to carry the mark, only when there are any.
     """
     out: dict = {}
     # required_filters is a contract: consumers MUST apply or caveat them
     for key in ("required_filters", "usage_notes", "access_filters", "common_queries"):
         if knowledge.get(key):
-            out[key] = knowledge[key]
+            own = private.get(key) or []
+            out[key] = ([{**e, "private": True} if e in own else e for e in knowledge[key]]
+                        if own and key != "usage_notes" else knowledge[key])
+    if private.get("usage_notes"):
+        out["usage_notes"] = [{"text": n, "private": n in private["usage_notes"]}
+                              for n in knowledge["usage_notes"]]
     if any(not q.get("verified") for q in out.get("common_queries", [])):
         out["common_queries_note"] = ("verified: false entries are advisory context "
                                       "outside the metric-safety contract")
@@ -153,19 +175,24 @@ def get_table(doc: dict, name: str) -> dict:
     t = next((x for x in sl["tables"] if x["name"] == name), None)
     if t is None:
         return _skipped_or_unknown(sl, name)
-    out = {k: t[k] for k in ("name", "description", "ai_context", "table_type",
+    out = {k: t[k] for k in ("name", "description", "ai_context", "synonyms", "table_type",
                              "grain", "scd", "source", "primary_key", "freshness",
                              "lifecycle", "confidence") if k in t}
     if t.get("lifecycle") in ("deprecated", "orphaned"):
         out["UNUSABLE"] = True
         out["deprecation"] = t.get("deprecation", {})
+    if t.get("_private_hidden"):
+        out["hidden"] = True
+    if _private(t):
+        out["private"] = _private(t)
     out["columns"] = [
-        {k: c[k] for k in ("name", "sql_type", "semantic_type", "entity_role",
-                           "description", "foreign_key", "enum_values", "pii",
-                           "confidence", "lifecycle") if k in c}
+        {**{k: c[k] for k in ("name", "sql_type", "semantic_type", "entity_role",
+                              "description", "ai_context", "synonyms", "foreign_key",
+                              "enum_values", "pii", "confidence", "lifecycle") if k in c},
+         **({"private": _private(c)} if _private(c) else {})}
         for c in t["columns"]
     ]
-    out.update(_knowledge_detail(t.get("knowledge") or {}))
+    out.update(_knowledge_detail(t.get("knowledge") or {}, t.get("_private") or {}))
     rels = [r for r in sl.get("relationships", [])
             if r["from"]["table"] == name or r["to"]["table"] == name]
     if rels:
@@ -230,8 +257,8 @@ def search(doc: dict, query: str, limit: int = 10) -> list[dict]:
     toks = _tokens(query)
     scored = []
     sl = doc["semantic_layer"]
-    for t in sl["tables"]:
-        name_t = _tokens(t["name"])
+    for t in _shown(sl):
+        name_t = _tokens(" ".join([t["name"], *(t.get("synonyms") or [])]))
         desc_t = _tokens(" ".join([t.get("description") or "", t.get("ai_context") or ""]))
         score = 3 * len(toks & name_t) + len(toks & desc_t)
         if score:
@@ -240,7 +267,7 @@ def search(doc: dict, query: str, limit: int = 10) -> list[dict]:
                                    "description": (t.get("description") or "")[:100],
                                    "lifecycle": t.get("lifecycle", "inferred")}))
         for c in t["columns"]:
-            cname_t = _tokens(c["name"])
+            cname_t = _tokens(" ".join([c["name"], *(c.get("synonyms") or [])]))
             cdesc_t = _tokens(c.get("description") or "")
             cscore = 2 * len(toks & cname_t) + len(toks & cdesc_t)
             if cscore:
@@ -266,7 +293,8 @@ def list_metrics(doc: dict) -> list[dict]:
              "numerator": m.get("numerator"), "denominator": m.get("denominator"),
              "agg_time_dimension": m.get("agg_time_dimension"),
              "synonyms": m.get("synonyms"),
-             "lifecycle": m.get("lifecycle", "inferred"), "confidence": m.get("confidence")}
+             "lifecycle": m.get("lifecycle", "inferred"), "confidence": m.get("confidence"),
+             **({"private": _private(m)} if _private(m) else {})}
             for m in doc["semantic_layer"].get("metrics", [])]
 
 
@@ -300,6 +328,8 @@ def routing(doc: dict, intent: str | None = None) -> list[dict]:
 def _split_use(route: dict, aggs: dict[str, dict]) -> dict:
     """One routing entry with its `use` list split per SPEC 2.7 (see `routing`)."""
     out = dict(route)
+    if out.pop("_private", False):
+        out["private"] = True
     use: list[str] = []
     offered: list[dict] = []
     for name in route.get("use") or []:
@@ -464,7 +494,7 @@ def _server_class():
 # unsupported warehouse has an honest answer waiting in a tool, and the
 # order to answer a question in.
 #
-# This is now the wording Raj reviewed on 2026-11-01, with no deviation:
+# This is the wording reviewed on 2026-11-01, with no deviation:
 # the two clauses that had to be changed for slice 1 -- "how to start
 # inference", and `context_for_question` as the opener -- are both true as
 # of this slice, because `infer` and `context_for_question` exist.
@@ -545,8 +575,11 @@ def _hints(*, read_only: bool, destructive: bool = False,
                            idempotentHint=idempotent, openWorldHint=open_world)
 
 
-def _answer(session: Session, query) -> str:
+def _answer(session: Session, query, *, shared: bool = False) -> str:
     """Run a query function against the loaded layer, or say why you cannot.
+
+    `shared` leaves out the reader's own annotations: a verdict is about what
+    the layer's file says.
 
     The fallback is the contract: a tool call never dead-ends. Before this,
     every tool indexed into `doc["semantic_layer"]`, so a server started
@@ -556,7 +589,7 @@ def _answer(session: Session, query) -> str:
     """
     if session.doc is None:
         return json.dumps(session.status(), default=str)
-    return json.dumps(query(session.doc), default=str)
+    return json.dumps(query(session.base_doc if shared else session.doc), default=str)
 
 
 def _register_session_tools(srv, session: Session) -> None:
@@ -706,6 +739,11 @@ def _register_answer_tools(srv, session: Session) -> None:
         use_llm: Annotated[bool, Field(description=(
             "False for a statistics-only layer: no descriptions, no LLM "
             "cost, much faster."))] = True,
+        context: Annotated[str, Field(description=(
+            "Files, folders or globs on this server's machine, "
+            "comma-separated: a handbook, wiki export or data dictionary "
+            "(.md .txt .rst .html .csv .tsv) to read alongside the "
+            "warehouse. Absolute paths are safest."))] = "",
         ctx: Context | None = None,
     ) -> str:
         """Build the semantic layer for a warehouse. Ask the user first.
@@ -727,14 +765,19 @@ def _register_answer_tools(srv, session: Session) -> None:
         the same turn. Anything larger comes back `inferring`.
         use_llm: false for a statistics-only layer -- no descriptions, no
         decode validation, no cost, and much faster.
+        context: the user's own documents about this data, if they have any.
+        Their text goes to the user's LLM provider unless use_llm is false,
+        so say so when you ask.
 
         While this call is open it streams progress notifications, so a
         client that renders them shows a bar. Nothing will wake you AFTER it
         returns. Tell the user that, and call `status` when they next speak.
         """
+        from semlayer.agent_knowledge import split
+
         out = session.start_infer(
             connection or None, question=question or None, scope=scope or None,
-            wait_seconds=0, use_llm=use_llm)
+            wait_seconds=0, use_llm=use_llm, context=split(context) or None)
         job = session.job
         if job is None or out.get("error") or not job.running:
             return json.dumps(out, default=str)
@@ -842,7 +885,7 @@ def _register_review_tools(srv, session: Session) -> None:
         from semlayer import agent_review
         names = [t.strip() for t in tables.split(",") if t.strip()]
         return _answer(session, lambda doc: agent_review.questions(
-            doc, names or None, limit))
+            doc, names or None, limit), shared=True)
 
     @srv.tool(annotations=_hints(read_only=True))
     def review_question(
@@ -863,7 +906,7 @@ def _register_review_tools(srv, session: Session) -> None:
         usually what happened.
         """
         from semlayer import agent_review
-        return _answer(session, lambda doc: agent_review.question(doc, key))
+        return _answer(session, lambda doc: agent_review.question(doc, key), shared=True)
 
     @srv.tool(annotations=_hints(read_only=False))
     def review_answer(
@@ -940,7 +983,7 @@ def _register_review_tools(srv, session: Session) -> None:
         what is still undecided, call `review_questions`.
         """
         from semlayer import agent_review
-        return _answer(session, agent_review.decisions)
+        return _answer(session, agent_review.decisions, shared=True)
 
     @srv.tool(annotations=_hints(read_only=False, destructive=True))
     def save_layer(
@@ -984,6 +1027,134 @@ def _register_review_tools(srv, session: Session) -> None:
         return json.dumps(session.export_layer(target, path), default=str)
 
 
+def _register_knowledge_tools(srv, session: Session, person: str | None) -> None:
+    """Recording what the user knows that the layer does not.
+
+    Both run off the event loop: reading documents with a model takes
+    minutes, and a statement waits for that to finish with the file.
+    """
+    from anyio import to_thread
+
+    from semlayer import agent_knowledge
+
+    def who(model: str = "") -> agent_knowledge.Speaker:
+        return agent_knowledge.speaker(person, _client_name(srv), model)
+
+    @srv.tool(annotations=_hints(read_only=False))
+    async def propose_knowledge(
+        kind: Annotated[str, Field(description=(
+            "What sort of statement it is: note, describe, synonym, hide, "
+            "query, filter, deprecate, route, fk, type, decode or metric. "
+            "Use note when it names no column and no condition."))],
+        target: Annotated[str, Field(description=(
+            "What it is about, named as the layer names it: `table`, "
+            "`table.column` or `metrics/name`. For route, the intent."))],
+        value: Annotated[str | dict | list, Field(description=(
+            "An object, or JSON text of one, with the kind's fields:\n"
+            "note: {text}, on a table, 220 characters at most\n"
+            "describe: {text}\n"
+            "synonym: {aliases}, a list of names\n"
+            "hide: nothing; leaves the table out of this user's listings\n"
+            "query: {question, sql}, a SELECT worth reusing\n"
+            "filter: {expr, enforcement, scope}. expr is a condition over "
+            "the table's own columns that KEEPS the right rows. enforcement "
+            "is `required` when leaving it out gives a wrong number, else "
+            "`advisory`. scope is `all`, or `measures` to leave counts alone\n"
+            "deprecate: {replacement}, a table or column\n"
+            "route: {use: [table], avoid: [{table, reason}]}\n"
+            "fk: {references}, as `table.column`\n"
+            "type: {semantic_type, entity_role} for a column, {table_type} "
+            "for a table\n"
+            "decode: {value, meaning}, for one code in a column\n"
+            "metric: {type, measure, agg, filter} or {type: ratio, "
+            "numerator, denominator}"))] = "",
+        reason: Annotated[str, Field(description=(
+            "Why, in the user's own words. A reviewer reads it."))] = "",
+        evidence: Annotated[str, Field(description=(
+            "Where it is written down, if the user said: a document, a "
+            "ticket, a link."))] = "",
+        model: Annotated[str, Field(description=(
+            "Your own model's name, such as `opus`. Recorded with your "
+            "client's name when the server was not told who the user is."))] = "",
+    ) -> str:
+        """Record something the user says is true about their data.
+
+        Call it when the user STATES a fact about a table, column or metric
+        ("revenue never counts cancelled orders", "finance closes on the
+        5th"), whether or not they ask you to remember it. Not for a
+        question, and never for a guess of your own.
+
+        A kind that changes a number (a required filter, a deprecation, a
+        table to avoid, a type, a key, a decode, a metric) is recorded as a
+        proposal and not applied; a kind that changes only what an agent
+        knows to say (a note, a synonym, a first description, an advisory
+        filter) is applied at once, for this user only.
+
+        You supply the table, column and expression the user did not spell
+        out: look them up with `table_detail`, and ask once if more than one
+        fits. Then follow `next`: read back what was recorded once, and do
+        not ask again. The shared layer is never written. The result says
+        where the statement landed in `cell` (applied, proposal or refused),
+        with the `reason` and the file.
+        """
+        statement = {"kind": kind, "target": target, "value": value, "reason": reason,
+                     "evidence": evidence}
+        speaker = who(model)
+        out = await to_thread.run_sync(
+            lambda: agent_knowledge.propose(session, statement, speaker))
+        return json.dumps(out, default=str)
+
+    @srv.tool(annotations=_hints(read_only=False, open_world=True))
+    async def annotate_from_docs(
+        paths: Annotated[str, Field(description=(
+            "Files, folders or globs on this server's machine, "
+            "comma-separated: .md .txt .rst .html prose, or .csv .tsv data "
+            "dictionaries. Absolute paths are safest."))],
+        no_llm: Annotated[bool, Field(description=(
+            "True to send nothing to a model: only dictionary rows, and the "
+            "decodes and ratios a pattern can prove, are read."))] = False,
+        confirmed: Annotated[bool, Field(description=(
+            "True only once the user has agreed to what `would_send` "
+            "listed."))] = False,
+    ) -> str:
+        """Read the user's own documents into their notes on this layer.
+
+        For a handbook, a wiki export or a data dictionary about tables the
+        layer already has. Descriptions the layer lacks and usage notes take
+        effect at once, for this user only. A sentence that would change a
+        number becomes a proposal, not applied. The shared layer is never
+        written.
+
+        With a model key set, the text goes to the user's LLM provider and
+        costs them money, so the first call sends nothing: it returns
+        `confirm_required` with the files in `would_send`. Ask the user, then
+        call again with `confirmed`, or with `no_llm`.
+        """
+        speaker = who()
+        out = await to_thread.run_sync(
+            lambda: agent_knowledge.documents(session, paths, no_llm, confirmed, speaker))
+        return json.dumps(out, default=str)
+
+
+def _client_name(srv) -> str | None:
+    """What the connected client calls itself, or None outside a request."""
+    try:
+        return srv.get_context().session.client_params.clientInfo.name
+    except (AttributeError, LookupError, ValueError):
+        return None
+
+
+def _table_detail(doc: dict, name: str, session: Session) -> dict:
+    """`get_table`, with the changes proposed to that table when there are any."""
+    out = get_table(doc, name)
+    pending = session.pending_proposals(name) if "columns" in out else []
+    if pending:
+        out["pending_proposals"] = pending
+        out["pending_proposals_note"] = ("suggested changes nobody has accepted: not applied "
+                                         "above, and not to be applied in SQL")
+    return out
+
+
 def agent_context(doc: dict, question: str, session: Session) -> dict:
     """`context_for_question`, and the question stops being pending.
 
@@ -995,7 +1166,8 @@ def agent_context(doc: dict, question: str, session: Session) -> dict:
 
     if question.strip():
         session.pending_question = None
-    out = agent_query.context_for_question(doc, question)
+    out = agent_query.context_for_question(
+        agent_query.with_proposals(doc, session.pending_proposals()), question)
     # Which executor to use travels WITH the context, because this is the
     # call the instructions tell the agent to start every question with --
     # so the routing arrives before the SQL is written, not after it fails.
@@ -1011,8 +1183,8 @@ def agent_context(doc: dict, question: str, session: Session) -> dict:
                        "check_sql approves -- VERBATIM, no re-drafting -- "
                        "with another SQL tool the user has connected"
                        + where + " Answer the user first and put the "
-                       "assumptions under the answer, offering to record a "
-                       "correction.")
+                       "assumptions under the answer. " + agent_query.RECORD
+                       + agent_query.caveat(out["open_questions"]))
     return out
 
 
@@ -1022,6 +1194,9 @@ def agent_run(doc: dict, sql: str, session: Session) -> dict:
     The session owns the connection and decides whether it is free, so the
     refusal while an inference is running lives there rather than here.
     """
+    from semlayer import agent_query
+
+    doc = agent_query.with_proposals(doc, session.pending_proposals())
     try:
         return session.run_query(doc, sql)
     except Exception as e:
@@ -1115,6 +1290,10 @@ def build_server(layer: Session | dict):
     _register_session_tools(srv, session)
     _register_answer_tools(srv, session)
     _register_review_tools(srv, session)
+    # Taken now, because a session goes on to learn a name from git, which
+    # says whose machine this is and not who is talking.
+    session.person = session.person or environment().get("SEMLAYER_USER", "").strip() or None
+    _register_knowledge_tools(srv, session, session.person)
 
     @srv.prompt(name="setup", description="Walk me through setting up semlayer")
     def setup() -> str:
@@ -1156,7 +1335,7 @@ def build_server(layer: Session | dict):
             "error."))],
     ) -> str:
         """Full detail for one table: columns, keys, relationships, REQUIRED FILTERS."""
-        return _answer(session, lambda doc: get_table(doc, name))
+        return _answer(session, lambda doc: _table_detail(doc, name, session))
 
     @srv.tool(annotations=_hints(read_only=True))
     def get_metrics() -> str:

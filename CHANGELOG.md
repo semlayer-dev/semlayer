@@ -34,6 +34,36 @@ Everything is additive, so a 0.6.0 document validates against the 0.7.0
 schema unchanged. That is also how it is validated: the package ships the
 current schema only, not one per released version.
 
+### Notes over a layer you can only read: `--private` and `promote`
+
+`semlayer annotate LAYER ... --private` writes to a file of your own and leaves
+the layer alone; without write permission on the layer, that is the default. A
+note, a synonym or an advisory filter takes effect for you at once. A claim
+that would change everyone's answer (a required filter, a deprecation, a type,
+a key) is recorded as a proposal. A session reads your file with the layer and
+marks what is yours; what it saves or exports is still the shared layer.
+([docs/annotate.md](docs/annotate.md#a-layer-you-do-not-own))
+
+`semlayer promote LAYER --from FILE` hands the file over: notes are written
+with their author, and proposals join the review queue, where a person accepts
+or rejects them. Agents may do neither. ([docs/promote.md](docs/promote.md))
+
+Over MCP, an agent does the same when you state a fact in the chat:
+`propose_knowledge` records it in your file, and `annotate_from_docs` reads a
+document into it, asking before any text goes to a model. Answers carry pending
+proposals as open questions, `status` reports the file, and `infer` takes
+`context`. Start the server with `--by NAME` or `SEMLAYER_USER` to have what you
+say recorded as yours; otherwise it is signed by the agent. Agents are no longer
+told to offer a correction after every answer.
+([docs/mcp.md](docs/mcp.md#telling-it-what-you-know))
+
+Telemetry gains two fields, `cells` and `kinds`: counts of statements by outcome
+and by kind, never their content. ([docs/telemetry.md](docs/telemetry.md))
+
+`infer --into` no longer replaces a description, note, synonym or filter that a
+person, an agent or a document wrote with a freshly inferred one, on tables
+nobody has reviewed too.
+
 ### Knowledge after inference: `annotate`, and words at the point of review
 
 A layer exists on Monday; the finance handbook arrives on Tuesday. Until now
@@ -45,7 +75,8 @@ ratio claims a regex can prove are applied, and a dictionary type column is
 applied only below the review threshold, corroborated when it agrees,
 recorded as a conflict when it does not. With a model, one call per named
 table writes a description where none exists and up to ten usage notes;
-filter, deprecation and routing sentences are reported, not applied.
+filter and deprecation sentences that pass the checks become proposals, and
+the rest are reported.
 
 The same verb takes statements from whoever owns the file: `note`,
 `describe`, `synonym`, `filter`, `deprecate`, `route`, `fk`, `type`, `query`.

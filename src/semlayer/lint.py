@@ -36,6 +36,7 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from semlayer.errors import plain_sql_error
+from semlayer.knowledge import dialect_text
 
 _ADDITIVE = (exp.Sum, exp.Avg)
 _MEASURE_TYPES = {"monetary_value", "quantity", "rate", "percentage", "measure"}
@@ -157,14 +158,6 @@ class _Layer:
         if not c:
             return False
         return c.get("entity_role") == "measure" or c.get("semantic_type") in _MEASURE_TYPES
-
-
-def _filter_expr(f: dict, dialect: str) -> str:
-    """A required filter's expression for this dialect (dialect_sql may be a string or a map)."""
-    e = f.get("expr")
-    if isinstance(e, dict):
-        return e.get(dialect) or next(iter(e.values()), "")
-    return str(e or "")
 
 
 def _bare(node: exp.Expression, dialect: str) -> str:
@@ -353,7 +346,7 @@ class _Linter:
             if not t:
                 continue
             for f in t.get("knowledge", {}).get("required_filters", []):
-                expr = _filter_expr(f, self.L.dialect)
+                expr = dialect_text(f.get("expr"), self.L.dialect)
                 if not expr:
                     continue
                 if f.get("scope") == "measures" and not self._sums_measure_of(aggs, table, phys):

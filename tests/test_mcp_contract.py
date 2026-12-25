@@ -26,7 +26,8 @@ REVIEW_TOOLS = {"review_questions", "review_question", "review_answer",
                 "review_decisions", "save_layer", "export_layer"}
 DOCUMENT_TOOLS = {"semantic_search", "get_domains", "get_tables", "table_detail",
                   "get_metrics", "route_intent", "check_sql", "compile_metric"}
-ALL_TOOLS = SESSION_TOOLS | BUILD_TOOLS | REVIEW_TOOLS | DOCUMENT_TOOLS
+KNOWLEDGE_TOOLS = {"propose_knowledge", "annotate_from_docs"}
+ALL_TOOLS = SESSION_TOOLS | BUILD_TOOLS | REVIEW_TOOLS | DOCUMENT_TOOLS | KNOWLEDGE_TOOLS
 
 
 class Client:
@@ -105,7 +106,7 @@ def test_handshake_reports_our_version_not_the_sdk(server) -> None:
 def test_handshake_carries_instructions(server) -> None:
     """Instructions are how a client learns to call context_for_question first.
 
-    Without them an agent sees twenty-one tools and no order to use them in.
+    Without them an agent sees twenty-three tools and no order to use them in.
     """
     _, init = server
     text = init.get("instructions") or ""
@@ -142,6 +143,7 @@ def test_every_tool_is_registered(server) -> None:
     (BUILD_TOOLS, "build and answer"),
     (REVIEW_TOOLS, "review"),
     (DOCUMENT_TOOLS, "document"),
+    (KNOWLEDGE_TOOLS, "knowledge"),
 ])
 def test_tool_group_is_present(server, group: set[str], label: str) -> None:
     """Named per group so a failure says WHICH registration stopped running."""
