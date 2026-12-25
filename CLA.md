@@ -13,7 +13,9 @@ present and future contributions:
    royalty-free, irrevocable copyright license to reproduce, prepare
    derivative works of, publicly display, publicly perform, sublicense, and
    distribute your Contributions and derivative works, **under any license,
-   including the Project's current Apache-2.0 license or other licenses**.
+   including the licenses the Project uses today (FSL-1.1-ALv2 for the engine
+   and CLI; Apache-2.0 for the format specification, its schemas and the
+   exporters) or other licenses**.
 3. **Patent license.** You grant the Maintainer and recipients a perpetual,
    worldwide, non-exclusive, royalty-free, irrevocable (except as below)
    patent license to make, use, sell, offer to sell, import, and otherwise
@@ -30,6 +32,8 @@ present and future contributions:
    any Contribution.
 
 This agreement exists so the Project can, if ever necessary, adjust component
-licensing (e.g., for hosted-service components) without contacting every past
-contributor. The Project's public CLI and spec are Apache-2.0 and the
+licensing without contacting every past contributor. The current map is in
+[LICENSING.md](LICENSING.md): the engine and CLI are FSL-1.1-ALv2, each
+release converting to Apache-2.0 two years after publication; the format
+specification, its JSON Schemas and the exporters are Apache-2.0, and the
 Maintainer's stated intent is to keep them so.
